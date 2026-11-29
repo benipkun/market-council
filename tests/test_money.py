@@ -601,7 +601,47 @@ class SwapSafety(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class SwapSafety2(unittest.TestCase):
+    def test_a_loss_sale_wins_over_a_swap_of_the_same_holding(self):
+        c = ctx()
+        c["cards"] = c["cards"] + [{"kind": "sell", "status": "open", "ticker": "OLD", "id": "S1", "key": "SELL:OLD"}]
+        acts, _ = A.today(c)
+        sold = [a["sell"]["ticker"] for a in acts if a["type"] == "SWAP"] + [a["ticker"] for a in acts if a["type"] == "SELL"]
+        self.assertEqual(sold.count("OLD"), 1)
+        self.assertIn("SELL", [a["type"] for a in acts if a.get("ticker") == "OLD"])
+
+    def test_largest_after_counts_the_part_kept(self):
+        hold = {"BIG": {"value": 600.0}, "SMALL": {"value": 100.0}}
+        self.assertEqual(A.largest_after(hold, 1000.0, add_t="NEW", add_usd=100.0, cut=("BIG", 100.0))["t"], "BIG")
+        self.assertAlmostEqual(A.largest_after(hold, 1000.0, add_t="NEW", add_usd=100.0, cut=("BIG", 100.0))["share"], 0.5)
+
+    def test_a_partial_sale_shows_enough_shares_and_no_negative_cash(self):
+        c = ctx()
+        c["hold"]["OLD"].update(qty=30, value=600.0, cost=360.0)
+        a = A.today(c)[0][0]
+        self.assertEqual(a["sell"]["shares"], round(a["sell"]["shares"], 4))
+        self.assertGreaterEqual(a["net_cash"], 0.0)
+
+
 class PriceFallback(unittest.TestCase):
+    def test_the_card_date_is_read_with_a_time_after_it(self):
+        import prices
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "research", "cards"))
+            json.dump({"quote": {"price": 91.88, "as_of": "Nov 7, 2026, 4:00 PM"}}, open(os.path.join(d, "research", "cards", "NEW.json"), "w"))
+            old, prices.ROOT = prices.ROOT, d
+            self.assertEqual(prices.card_price("NEW"), (91.88, "2026-11-07"))
+        finally:
+            prices.ROOT = old
+            shutil.rmtree(d)
+
+    def test_a_second_source_price_keeps_its_own_day(self):
+        import prices
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-23T23:00:00Z"}]}
+        prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27"))
+        self.assertTrue(s["positions"][0]["price_as_of"].startswith("2026-11-27"))
+
     # 29 Nov 2026: the delayed-quote source had no ANT, so its value stayed at the 23 Nov price while shown as live
     def test_a_newer_second_source_price_is_used(self):
         import prices

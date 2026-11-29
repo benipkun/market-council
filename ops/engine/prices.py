@@ -9,6 +9,7 @@ import datetime
 import glob
 import json
 import os
+import re
 import sys
 import urllib.request
 
@@ -42,7 +43,8 @@ def card_price(t):
     """The second source: the Nasdaq price on the research card, with its day (29 Nov 2026: the first source has no ANT)."""
     try:
         c = (json.load(open(os.path.join(ROOT, "research", "cards", "%s.json" % t), encoding="utf-8")).get("quote") or {})
-        d = datetime.datetime.strptime(str(c.get("as_of"))[:12].strip(), "%b %d, %Y").strftime("%Y-%m-%d")
+        m = re.search(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4})", str(c.get("as_of") or ""))
+        d = datetime.datetime.strptime(" ".join(m.groups()), "%b %d %Y").strftime("%Y-%m-%d")
         return (float(c["price"]), d) if c.get("price") else (None, None)
     except Exception:
         return None, None
@@ -69,7 +71,8 @@ def refresh(snap, fetch=None, now=None, fallback=card_price):
         old_value = float(p.get("market_value") or 0)
         p["last_price"] = round(px, 4)
         p["market_value"] = round(float(q) * px, 2)
-        p["price_as_of"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        # a second-source close keeps its own day, so an old close is never shown as today's price
+        p["price_as_of"] = (str(when)[:10] + "T21:00:00Z") if source.startswith("Nasdaq") else now.strftime("%Y-%m-%dT%H:%M:%SZ")
         p["price_source"] = source + (" (%s)" % when[:16] if when else "")
         # a value that disagrees with shares x price must be saved even when the price itself did not move (ANT, 23 Nov 2026)
         if abs(px - old) > 1e-9 or abs(p["market_value"] - old_value) >= 0.01:
