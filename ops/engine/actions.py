@@ -478,6 +478,30 @@ def hold_top(reason, ctx):
     return {"type": "HOLD", "ticker": None, "line": "HOLD: do nothing today. " + reason, "reason": reason}
 
 
+def stale_feeds(health, now=None):
+    """Which of STALE_FEEDS are stale, judged now from each file's own date with the health check's own rule and limits.
+    Board cycle 12: the desk ran 13 minutes after the engine refreshed the books, but read the health verdict written
+    before that refresh, so TODAY said 'data is stale' all day. health.json is used only when a file has no date."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import health as HC
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        out = []
+        old = dict((d.get("id"), d) for d in (health or {}).get("data") or [])
+        for item in HC.DATA:
+            if item["id"] not in STALE_FEEDS:
+                continue
+            as_of = (rj(item["path"], {}) or {}).get("as_of")
+            if as_of:
+                if HC.judge_data(item, as_of, now).get("stale"):
+                    out.append(item["name"])
+            elif (old.get(item["id"]) or {}).get("stale"):
+                out.append(item["name"])
+        return out
+    except Exception:
+        return [d.get("name") or d.get("id") for d in (health or {}).get("data") or [] if d.get("stale") and (d.get("id") in STALE_FEEDS)]
+
+
 def build_ctx(dec=None):
     dec = dec if dec is not None else rj("state/decisions.json", {}) or {}
     snap = rj("treasury/snapshot.json", {}) or {}
@@ -494,7 +518,7 @@ def build_ctx(dec=None):
     FEE_MIN = float(fee_cfg["min_usd"]) if fee_cfg.get("min_usd") is not None else FEE_MIN
     nav, cash = float(snap.get("nav") or 0), float(snap.get("cash") or 0)
     lim = ((dec.get("profile") or {}).get("limits")) or {}
-    stale = [d.get("name") or d.get("id") for d in health.get("data") or [] if d.get("stale") and (d.get("id") in STALE_FEEDS)]
+    stale = stale_feeds(health)
     huf = float(contrib.get("amount") or 0) if str(contrib.get("currency") or "HUF").upper() == "HUF" else None
     # sectors, for diversification: the wide screen's rows and the engine's assets
     sector = dict((r.get("t"), r.get("sector")) for r in (rj("state/screen.json", {}) or {}).get("rows") or [] if r.get("t") and r.get("sector"))

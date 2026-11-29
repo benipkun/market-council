@@ -950,6 +950,41 @@ class Conviction(unittest.TestCase):
             A.CONVICTION.clear()
 
 
+class FreshStale(unittest.TestCase):
+    def test_the_desk_judges_staleness_from_the_files_not_an_older_health_verdict(self):
+        # board cycle 12: the books were refreshed at 03:29, the health verdict from 03:20 said stale, the desk at 03:42
+        # believed it and held every buy back all day
+        import tempfile as _t
+        d = _t.mkdtemp(); old = A.ROOT
+        try:
+            A.ROOT = d
+            for rel in ("treasury", "state"):
+                os.makedirs(os.path.join(d, rel), exist_ok=True)
+            for item in H.DATA:
+                json.dump({"as_of": "2026-11-28T03:29:41Z"}, open(os.path.join(d, item["path"].replace("digests/", "state/")), "w"))
+            health = {"data": [{"id": "books", "name": "Daily books (routine)", "stale": True}]}
+            now = datetime.datetime(2026, 11, 28, 3, 42, tzinfo=datetime.timezone.utc)
+            self.assertEqual(A.stale_feeds(health, now), [])
+            # the same rule still finds a file that really is old, even when the health verdict missed it
+            json.dump({"as_of": "2026-11-24T03:29:41Z"}, open(os.path.join(d, "treasury", "snapshot.json"), "w"))
+            self.assertEqual(A.stale_feeds({"data": []}, now), ["Daily books (routine)"])
+            # a file with no date keeps the health verdict
+            os.remove(os.path.join(d, "treasury", "snapshot.json"))
+            self.assertEqual(A.stale_feeds(health, now), ["Daily books (routine)"])
+        finally:
+            A.ROOT = old
+
+
+class FreshShots(unittest.TestCase):
+    def test_board_screenshots_follow_the_app(self):
+        # board cycle 12, I60: screenshots only at the weekend meant the board judged screens older than the code
+        with open(os.path.join(HERE, "..", ".github", "workflows", "board-shots.yml"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("* * 1-5", text)
+        for p in ('"mc/**"', '"index.html"'):
+            self.assertIn(p, text)
+
+
 class OneAnswer(unittest.TestCase):
     def test_a_withdrawn_idea_is_announced(self):
         # board issue I23: an action that drops off the list is said plainly on TODAY, with no buy or sell wording
