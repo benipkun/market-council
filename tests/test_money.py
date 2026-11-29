@@ -557,6 +557,66 @@ class ForecastCoverage(unittest.TestCase):
         self.assertIn("gh workflow run history.yml", text)
 
 
+class SwapSafety(unittest.TestCase):
+    # 29 Nov 2026: two actions each sold the whole of one holding, and each sold $468 to buy about $71
+    def two_ideas(self):
+        c = ctx()
+        card2 = dict(c["cards"][0], ticker="NEW2", id="I2", key="SCORE:NEW2")
+        c["cards"] = c["cards"] + [card2]
+        c["fct"]["NEW2"] = c["fct"]["NEW"]
+        return c
+
+    def test_one_holding_is_never_sold_twice(self):
+        acts, _ = A.today(self.two_ideas())
+        sold = [a["sell"]["ticker"] for a in acts if a["type"] == "SWAP"] + [a["ticker"] for a in acts if a["type"] == "SELL"]
+        self.assertEqual(len(sold), len(set(sold)), sold)
+
+    def test_a_swap_sells_only_what_the_buy_needs(self):
+        c = ctx()
+        c["hold"]["OLD"].update(qty=30, value=600.0, cost=360.0)       # a $600 holding; the buy is one $100 share
+        acts, _ = A.today(c)
+        a = acts[0]
+        self.assertEqual(a["type"], "SWAP")
+        self.assertLess(a["sell"]["gross"], 110.0)
+        self.assertGreater(a["sell"]["shares"], 5.0)
+
+    def test_a_swap_sells_the_whole_holding_when_the_rest_would_be_tiny(self):
+        acts, _ = A.today(ctx())                                        # $200 holding: $100 left would be under the smallest order
+        a = acts[0]
+        self.assertEqual(acts[0]["sell"]["shares"], 10)
+        self.assertGreaterEqual(a["sell"]["proceeds"], a["buy"]["usd"] + 0.0)
+
+    def test_the_check_catches_a_double_sale(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "state"))
+            acts = [{"type": "SWAP", "ticker": "X", "key": "SCORE:X", "sell": {"ticker": "OLD"}, "line": "1"},
+                    {"type": "SWAP", "ticker": "Y", "key": "SCORE:Y", "sell": {"ticker": "OLD"}, "line": "2"}]
+            json.dump({"actions": acts, "final": {"headline": "DO THESE 2 THINGS", "text": "1\n2", "lines": ["1", "2"], "action_tickers": ["X", "Y", "OLD"],
+                                                  "action_keys": ["SCORE:X", "SCORE:Y"]}}, open(os.path.join(d, "state", "actions.json"), "w"))
+            json.dump({"cards": [], "keeps": {}}, open(os.path.join(d, "state", "decisions.json"), "w"))
+            self.assertTrue(any("sold twice" in v for v in C.check(d)))
+        finally:
+            C.ROOT = "."
+            shutil.rmtree(d)
+
+
+class PriceFallback(unittest.TestCase):
+    # 29 Nov 2026: the delayed-quote source had no ANT, so its value stayed at the 23 Nov price while shown as live
+    def test_a_newer_second_source_price_is_used(self):
+        import prices
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-23T23:00:00Z"}]}
+        ch = prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27"))
+        self.assertEqual(ch, ["NEW"])
+        self.assertEqual(s["positions"][0]["market_value"], 900.0)
+        self.assertIn("Nasdaq", s["positions"][0]["price_source"])
+
+    def test_an_older_second_source_price_is_ignored(self):
+        import prices
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-28T21:00:00Z"}]}
+        self.assertEqual(prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27")), [])
+
+
 class PublicRepo(unittest.TestCase):
     def test_no_record_folder_is_tracked(self):
         try:

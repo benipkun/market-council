@@ -38,7 +38,17 @@ def market_open(now):
     return 13 * 60 + 30 <= m <= 21 * 60 + 10
 
 
-def refresh(snap, fetch=None, now=None):
+def card_price(t):
+    """The second source: the Nasdaq price on the research card, with its day (29 Nov 2026: the first source has no ANT)."""
+    try:
+        c = (json.load(open(os.path.join(ROOT, "research", "cards", "%s.json" % t), encoding="utf-8")).get("quote") or {})
+        d = datetime.datetime.strptime(str(c.get("as_of"))[:12].strip(), "%b %d, %Y").strftime("%Y-%m-%d")
+        return (float(c["price"]), d) if c.get("price") else (None, None)
+    except Exception:
+        return None, None
+
+
+def refresh(snap, fetch=None, now=None, fallback=card_price):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     changed = []
     for p in snap.get("positions") or []:
@@ -47,6 +57,12 @@ def refresh(snap, fetch=None, now=None):
         if not t or q in (None, ""):
             continue
         px, when = quote(t, fetch)
+        source = "Cboe delayed quote"
+        if not px and fallback:
+            px, when = fallback(t)
+            source = "Nasdaq (second source)"
+            if not px or str(when)[:10] <= str(p.get("price_as_of") or "")[:10]:
+                continue
         if not px:
             continue
         old = float(p.get("last_price") or 0)
@@ -54,7 +70,7 @@ def refresh(snap, fetch=None, now=None):
         p["last_price"] = round(px, 4)
         p["market_value"] = round(float(q) * px, 2)
         p["price_as_of"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-        p["price_source"] = "Cboe delayed quote" + (" (%s)" % when[:16] if when else "")
+        p["price_source"] = source + (" (%s)" % when[:16] if when else "")
         # a value that disagrees with shares x price must be saved even when the price itself did not move (ANT, 23 Nov 2026)
         if abs(px - old) > 1e-9 or abs(p["market_value"] - old_value) >= 0.01:
             changed.append(t)

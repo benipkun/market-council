@@ -429,6 +429,13 @@ def swap_for(x, s, ctx, why):
     b = buy_line(x, budget, ctx, "the sale of %s" % s)
     if not b:
         return None
+    # sell only what the buy needs (29 Nov 2026: $468 was sold to buy $71); the whole holding when the rest would be under the smallest order
+    h = ctx["hold"][s]
+    if h.get("qty") and h.get("price"):
+        need = b["usd"] + b["fees"] + fee(b["usd"])
+        q = math.ceil(need / float(h["price"]) * 1e6) / 1e6
+        if (float(h["qty"]) - q) * float(h["price"]) >= MIN_ORDER:
+            sn = sell_numbers(s, ctx, q)
     net = round(sn["proceeds"] - b["usd"] - b["fees"], 2)
     a = dict(b)
     a.update({"type": "SWAP", "sell": dict(sn, ticker=s), "buy": {"ticker": x["t"], "shares": b["shares"], "limit": b["limit"], "usd": b["usd"]},
@@ -733,7 +740,8 @@ def today(ctx):
             x["skip_reason"] = "for diversification: %s is already in this list for %s" % (used[x["sector"]], x["sector"])
             continue
         # a holding is only sold to pay for an idea that beats the index fund
-        a = swap_line(x, ctx) if (x["fund_sell"] and tier(x) == 1) else None
+        # a holding already sold for an idea above is never sold again (29 Nov 2026: two swaps both sold all of ANT)
+        a = swap_line(x, ctx) if (x["fund_sell"] and x["fund_sell"] not in sold and tier(x) == 1) else None
         if not a:
             ch = swap_choices(x, ctx, sold)
             a = swap_better(x, ch[0], ctx) if ch else None
