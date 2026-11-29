@@ -108,6 +108,11 @@ def check(root=None):
     if not fin.get("headline"):
         return ["the action list has no final answer"]
     allowed = set(fin.get("action_tickers") or [])
+    # one holding can be sold only once a day (29 Nov 2026)
+    sells = [a.get("ticker") for a in acts.get("actions") or [] if a.get("type") == "SELL"] + \
+            [(a.get("sell") or {}).get("ticker") for a in acts.get("actions") or [] if a.get("type") == "SWAP"]
+    for t in sorted(set(x for x in sells if x and sells.count(x) > 1)):
+        v.append("%s is sold twice in today's answer" % t)
     keys = set(fin.get("action_keys") or [])
     nothing = fin["headline"].startswith("DO NOTHING")
     if nothing and fin.get("lines"):

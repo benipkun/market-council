@@ -155,10 +155,12 @@ def holding_map(snap):
 CONVICTION = set()      # Ben's conviction holdings (his keeps), filled in build_ctx; their concentration is shown once on PORTFOLIO
 
 
-def largest_after(hold, nav, add_t=None, add_usd=0.0, drop_t=None, extra_cash=0.0):
+def largest_after(hold, nav, add_t=None, add_usd=0.0, drop_t=None, extra_cash=0.0, cut=None):
     # the largest holding other than a conviction holding (Ben, 15 Nov 2026: UBER's concentration is a fact on PORTFOLIO,
     # not repeated in every answer)
     vals = dict((t, h["value"]) for t, h in hold.items() if t != drop_t and t not in CONVICTION)
+    if cut and cut[0] in vals:
+        vals[cut[0]] = max(0.0, vals[cut[0]] - cut[1])        # a partial sale keeps the rest of the holding
     if add_t:
         vals[add_t] = vals.get(add_t, 0.0) + add_usd
     tot = nav + extra_cash
@@ -429,11 +431,19 @@ def swap_for(x, s, ctx, why):
     b = buy_line(x, budget, ctx, "the sale of %s" % s)
     if not b:
         return None
-    net = round(sn["proceeds"] - b["usd"] - b["fees"], 2)
+    # sell only what the buy needs (29 Nov 2026: $468 was sold to buy $71); the whole holding when the rest would be under the smallest order
+    h = ctx["hold"][s]
+    if h.get("qty") and h.get("price"):
+        need = b["usd"] + b["fees"] + fee(b["usd"])
+        q = math.ceil(need / float(h["price"]) * 1e4) / 1e4        # 4 decimals, the precision the line shows, rounded up
+        if (float(h["qty"]) - q) * float(h["price"]) >= MIN_ORDER:
+            sn = sell_numbers(s, ctx, q)
+    net = max(0.0, round(sn["proceeds"] - b["usd"] - b["fees"], 2))
+    full = not h.get("qty") or sn["shares"] >= float(h["qty"]) - 1e-9
     a = dict(b)
     a.update({"type": "SWAP", "sell": dict(sn, ticker=s), "buy": {"ticker": x["t"], "shares": b["shares"], "limit": b["limit"], "usd": b["usd"]},
               "net_cash": net, "fees": round(sn["fees"] + b["fees"], 2), "why_better": why,
-              "portfolio": dict(b["portfolio"], largest=largest_after(ctx["hold"], ctx["nav"], x["t"], b["usd"], drop_t=s))})
+              "portfolio": dict(b["portfolio"], largest=largest_after(ctx["hold"], ctx["nav"], x["t"], b["usd"], drop_t=s if full else None, cut=None if full else (s, sn["gross"])))})
     a["line"] = "SWAP: sell %s %s at $%.2f (proceeds $%s after fees, %s), buy %s %s at limit $%.2f ($%s). Net cash %s$%s, fees $%.2f in all." % (
         fmt_sh(sn["shares"]), s, sn["limit"], money(sn["proceeds"]), sn["tax_note"], fmt_sh(b["shares"]), x["t"], x["limit"], money(b["usd"]),
         "+" if net >= 0 else "-", money(abs(net)), a["fees"])
@@ -733,7 +743,8 @@ def today(ctx):
             x["skip_reason"] = "for diversification: %s is already in this list for %s" % (used[x["sector"]], x["sector"])
             continue
         # a holding is only sold to pay for an idea that beats the index fund
-        a = swap_line(x, ctx) if (x["fund_sell"] and tier(x) == 1) else None
+        # a holding already sold for an idea above is never sold again (29 Nov 2026: two swaps both sold all of ANT)
+        a = swap_line(x, ctx) if (x["fund_sell"] and x["fund_sell"] not in sold and tier(x) == 1) else None
         if not a:
             ch = swap_choices(x, ctx, sold)
             a = swap_better(x, ch[0], ctx) if ch else None
@@ -811,7 +822,24 @@ def today(ctx):
         for a in acts:
             if a.get("ticker") == x.get("ticker") and x.get("headline"):
                 a["line"] = a.get("line", "") + " Quant lab (%s, %s, sent by you): %s" % (x.get("tool"), x.get("label"), x["headline"])
-    return number(acts), cands
+    return number(one_sale_each(acts)), cands
+
+
+def one_sale_each(acts):
+    """A holding is sold once (29 Nov 2026). A plain sale (maximum loss, take-profit, the target split) wins over a swap of the
+    same holding; of two plain sales the first stays."""
+    plain = [a.get("ticker") for a in acts if a.get("type") == "SELL"]
+    out, seen = [], set()
+    for a in acts:
+        t = a.get("ticker") if a.get("type") == "SELL" else (a.get("sell") or {}).get("ticker") if a.get("type") == "SWAP" else None
+        if a.get("type") == "SWAP" and t in plain:
+            continue
+        if t and t in seen:
+            continue
+        if t:
+            seen.add(t)
+        out.append(a)
+    return out
 
 
 def swap_options(cands, acts, ctx, n=3):
