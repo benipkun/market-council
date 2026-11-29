@@ -1,15 +1,17 @@
 # Phone-size screenshots of every screen for the review board. The pictures hold private figures, so they go
 # into the private records (state/board/shots/latest) and never into this public repository or its logs.
-# Runs every Sunday before the board meets, when its own files change, and on request.
+# Runs every Sunday before the board meets, on weekday mornings after the engine, when the app or its own files change,
+# and on request (board cycle 12, I60: the board kept judging pictures taken before the code it was reviewing).
 name: Board screenshots
 on:
   schedule:
     # GitHub starts scheduled jobs late, sometimes by hours (1 Nov: 6.5 hours), so take them well before the board meets
     - cron: "20 21 * * 6"
     - cron: "20 1 * * 0"
+    - cron: "50 8 * * 1-5"
   push:
     branches: [main]
-    paths: ["ops/board_shots.js", ".github/workflows/board-shots.yml"]
+    paths: ["ops/board_shots.js", ".github/workflows/board-shots.yml", "mc/**", "index.html", "sw.js"]
   workflow_dispatch:
 permissions:
   contents: read
