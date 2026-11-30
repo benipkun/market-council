@@ -652,6 +652,228 @@ class OneSwapPerIdea(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class BigHitTracker(unittest.TestCase):
+    # Ben, 30 Nov 2026: the Big hit tracker. Paper only; every case is saved before its result and never removed.
+    ROW = {"symbol": "SLGL", "name": "Sol-Gel Technologies Ltd. Ordinary Shares", "lastsale": "$60.00", "volume": "80000", "marketCap": "180000000", "sector": "Health Care", "country": "Israel"}
+    TRIAL = {"nct": "NCT1", "title": "Gel for Gorlin", "sponsor": "Sol-Gel Technologies, Ltd.", "done": "2026-08-20", "status": "COMPLETED", "has_results": False}
+
+    def src(self, news=(), bars=None, trials=None, rows=None, status=None):
+        import bighit as B
+        bars = bars if bars is not None else [{"d": "2026-10-30", "o": 60.0, "c": 60.0}, {"d": "2026-11-02", "o": 60.0, "c": 60.0}]
+        return B.Sources(rows=lambda: rows if rows is not None else [self.ROW], trials=lambda a, z: trials if trials is not None else [self.TRIAL],
+                         by_id=lambda ids: status if status is not None else [self.TRIAL], news=lambda t, since=None: None if news is None else list(news),
+                         bars=lambda t, start: bars, cash=lambda t, day: {"months": None, "text": "not known"})
+
+    def step(self, prev, day=None, **kw):
+        import bighit as B
+        return B.step(prev, self.src(**kw), day or datetime.date(2026, 11, 2))
+
+    def test_a_trial_is_matched_and_its_window_is_an_estimate_from_the_register_date(self):
+        c = self.step({})["cases"][0]
+        self.assertEqual((c["ticker"], c["status"], c["listed"]), ("SLGL", "waiting", "2026-11-02"))
+        self.assertEqual((c["window"]["from"], c["window"]["to"]), ("2026-09-19", "2027-01-17"))
+
+    def test_a_month_only_date_covers_the_whole_month(self):
+        import bighit as B
+        self.assertEqual(B.window("2026-11"), {"from": "2026-12-01", "to": "2027-04-29"})
+
+    def test_a_result_already_out_is_never_listed(self):
+        n = [{"date": "2026-10-19", "title": "Sol-Gel Gel Meets Phase 3 Goal", "url": ""}]
+        self.assertEqual(self.step({}, news=n)["cases"], [])
+
+    def test_a_past_jump_is_never_listed(self):
+        bars = [{"d": "2026-10-01", "o": 20.0, "c": 20.0}, {"d": "2026-10-02", "o": 50.0, "c": 60.0}]
+        self.assertEqual(self.step({}, bars=bars)["cases"], [])
+
+    def test_without_news_or_prices_nothing_is_listed(self):
+        self.assertEqual(self.step({}, news=None)["cases"], [])
+        self.assertEqual(self.step({}, bars=[])["cases"], [])
+
+    def test_stopped_and_follow_up_trials_are_not_listed(self):
+        for ch in ({"status": "TERMINATED"}, {"title": "Long-term Extension of Gel"}, {"has_results": True}, {"done": "2026-01-01"}):
+            self.assertEqual(self.step({}, trials=[dict(self.TRIAL, **ch)])["cases"], [], ch)
+
+    def test_the_result_and_its_price_move_are_recorded(self):
+        bars = [{"d": "2026-11-27", "o": 59.52, "c": 54.78}, {"d": "2026-11-30", "o": 169.925, "c": 192.63}, {"d": "2026-12-01", "o": 190.0, "c": 189.0}]
+        n = [{"date": "2026-11-30", "title": "Sol-Gel Surges As Phase 3 Trial Meets Primary Endpoint", "url": "u"}]
+        c = self.step(self.step({}), datetime.date(2026, 12, 1), news=n, bars=bars)["cases"][0]
+        self.assertEqual((c["status"], c["result"]["wording"], c["counted"]), ("reported", "positive", True))
+        self.assertAlmostEqual(c["reaction"]["move"], 2.5164, 3)
+        self.assertAlmostEqual(c["reaction"]["at_open"], 2.1020, 3)
+        self.assertAlmostEqual(c["reaction"]["after_open"], 0.1336, 3)
+
+    def test_the_move_waits_for_the_day_after_the_headline(self):
+        n = [{"date": "2026-11-30", "title": "Sol-Gel Phase 3 Trial Fails", "url": ""}]
+        bars = [{"d": "2026-11-27", "o": 60.0, "c": 60.0}, {"d": "2026-11-30", "o": 60.0, "c": 61.0}]
+        two = self.step(self.step({}), datetime.date(2026, 11, 30), news=n, bars=bars)
+        self.assertEqual((two["cases"][0]["status"], two["cases"][0]["reaction"]), ("reported", None))
+        three = self.step(two, datetime.date(2026, 12, 1), news=n, bars=bars + [{"d": "2026-12-01", "o": 20.0, "c": 18.3}])
+        self.assertAlmostEqual(three["cases"][0]["reaction"]["move"], -0.7, 3)
+
+    def test_a_result_on_the_listing_day_does_not_count(self):
+        n = [{"date": "2026-11-02", "title": "Sol-Gel Phase 3 Trial Meets Goal", "url": ""}]
+        c = self.step(self.step({}), datetime.date(2026, 11, 4), news=n)["cases"][0]
+        self.assertEqual((c["status"], c["counted"]), ("reported", False))
+
+    def test_headlines_are_read_by_fixed_rules(self):
+        import bighit as B
+
+        def w(t, name="Sol-Gel Technologies Ltd."):
+            return B.headline(t, name, "SLGL")
+        self.assertEqual(w("Sol-Gel (SLGL) Surges 217% In Premarket As Phase 3 Gorlin Trial Meets Primary Endpoint"), "positive")
+        self.assertEqual(w("Sol-Gel Phase 3 trial did not meet its primary endpoint"), "negative")
+        self.assertEqual(w("Sol-Gel Announces Topline Results From Phase 3 Trial"), "unclear")
+        self.assertEqual(w("Disc Medicine's Bitopertin Meets All Phase 3 Goals; FDA Resubmission Planned", "Disc Medicine Inc."), "positive")
+        for t in ("Sol-Gel Technologies to Host Conference Call to Discuss Top-Line Results from Pivotal Phase 3 Clinical Trial",
+                  "Sol-Gel (SLGL) Surges 53% Overnight Ahead Of Phase 3 Gorlin Syndrome Results", "Monday's Biotech Stock Movers: SLGL +250%",
+                  "Sol-Gel Reports Third Quarter 2026 Financial Results and SGT-610 Clinical Progress", "Sol-Gel Misses Phase 2 Goals", "Other Pharma Meets Phase 3 Goal"):
+            self.assertIsNone(w(t), t)
+
+    def test_real_results_with_extra_words_are_read_and_other_news_is_not(self):
+        import bighit as B
+        n = "Sol-Gel Technologies Ltd."
+        for t, want in (("Sol-Gel Announces Positive Topline Results from Phase 3 Trial and to Host Conference Call", "positive"),
+                        ("Sol-Gel Reports Positive Phase 3 Results; Expects to Submit NDA", "positive"),
+                        ("Sol-Gel late-stage study misses main goal", "negative"),
+                        ("Sol-Gel ends Phase 2/3 trial for futility", "negative"),
+                        ("Sol-Gel Reports Third Quarter Financial Results and Positive Phase 3 Data", "unclear"),
+                        ("Sol-Gel stock hits 52-week high; Phase 3 trial underway", None),
+                        ("Why Sol-Gel wins with investors before Phase 3", None),
+                        ("Sol-Gel Announces Presentation of Phase 3 Data at ASH", None),
+                        ("Sol-Gel Announces Positive Topline Results from Phase 2 Trial", None),
+                        ("Sol-Gel could meet its Phase 3 goal, analyst says", None),
+                        ("Sol-Gel misses revenue estimates as Phase 3 costs rise", None)):
+            self.assertEqual(B.headline(t, n, "SLGL"), want, t)
+
+    def test_an_unclear_headline_never_closes_a_case_early(self):
+        n = [{"date": "2026-11-20", "title": "Sol-Gel Announces Topline Results From Phase 3 Trial", "url": ""}]
+        two = self.step(self.step({}), datetime.date(2026, 11, 21), news=n)
+        self.assertEqual((two["cases"][0]["status"], two["cases"][0]["possible"]["date"]), ("waiting", "2026-11-20"))
+        c = self.step(two, datetime.date(2027, 3, 1), trials=[])["cases"][0]
+        self.assertEqual((c["status"], c["result"]["wording"]), ("reported", "unclear"))
+
+    def test_an_unfinished_trading_day_is_never_used(self):
+        import bighit as B
+        bars = [{"d": "2026-11-27", "o": 1, "c": 1}, {"d": "2026-11-30", "o": 1, "c": 9}]
+        u = datetime.timezone.utc
+        self.assertEqual(len(B.finished(bars, datetime.datetime(2026, 11, 30, 18, 0, tzinfo=u))), 1)
+        self.assertEqual(len(B.finished(bars, datetime.datetime(2026, 11, 30, 23, 10, tzinfo=u))), 2)
+        self.assertEqual(len(B.finished(bars, datetime.datetime(2026, 12, 1, 1, 0, tzinfo=u))), 2)
+
+    def test_headline_dates_given_as_time_ago(self):
+        import bighit as B
+        now = datetime.datetime(2026, 11, 30, 2, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual([B.news_date(x, now) for x in ("Nov 27, 2026", "3 days ago", "5 hours ago", "someday")], ["2026-11-27", "2026-11-27", "2026-11-29", None])
+
+    def test_a_trial_stopped_before_its_register_date_is_never_listed(self):
+        # RCUS, 30 Nov 2026: stopped for futility in December 2025, but the register says completed in August 2026
+        for t in ("Sol-Gel Discontinues Phase 3 Gorlin Trial", "Sol-Gel Halts Phase 3 Study", "Sol-Gel Phase 3 Trial Fails"):
+            self.assertEqual(self.step({}, news=[{"date": "2025-12-12", "title": t, "url": ""}])["cases"], [], t)
+        self.assertEqual(len(self.step({}, news=[{"date": "2025-01-10", "title": "Sol-Gel Phase 3 Trial Fails", "url": ""}])["cases"]), 1)
+
+    def test_a_stop_headline_is_kept_so_a_failure_is_not_lost(self):
+        n = [{"date": "2026-11-20", "title": "Sol-Gel Discontinues Phase 3 Trial", "url": ""}]
+        two = self.step(self.step({}), datetime.date(2026, 11, 21), news=n)
+        self.assertEqual((two["cases"][0]["status"], two["cases"][0]["possible"]["date"]), ("waiting", "2026-11-20"))
+        self.assertEqual(self.step(two, datetime.date(2027, 3, 1), trials=[])["cases"][0]["status"], "reported")
+
+    def test_news_must_reach_back_far_enough(self):
+        import bighit as B
+
+        def rows(a, n):
+            return [{"created": "Nov %02d, 2026" % a, "title": "x", "url": ""}] * n
+        now = datetime.datetime(2026, 11, 30, tzinfo=datetime.timezone.utc)
+        self.assertIsNone(B.read_news(lambda off: rows(20, 50), "2025-11-30", now))          # always full, never old enough
+        self.assertEqual(len(B.read_news(lambda off: rows(20, 50) if off == 0 else rows(1, 3), "2025-11-30", now)), 53)
+        self.assertEqual(len(B.read_news(lambda off: rows(20, 50), None, now)), 50)
+
+    def test_an_undated_result_headline_blocks_a_listing(self):
+        n = [{"date": None, "title": "Sol-Gel Phase 3 Trial Meets Goal", "url": ""}]
+        self.assertEqual(self.step({}, news=n)["cases"], [])
+
+    def test_a_paused_trial_keeps_waiting(self):
+        c = self.step(self.step({}), datetime.date(2026, 12, 1), status=[dict(self.TRIAL, status="SUSPENDED")], trials=[])["cases"][0]
+        self.assertEqual(c["status"], "waiting")
+
+    def test_a_share_split_does_not_look_like_a_gain(self):
+        bars = [{"d": "2026-11-02", "o": 600.0, "c": 600.0}, {"d": "2026-11-20", "o": 610.0, "c": 610.0}]
+        c = self.step(self.step({}), datetime.date(2026, 11, 20), bars=bars)["cases"][0]
+        self.assertEqual((c["price_listed"], c["price_listed_adj"], c["last"]["price"]), (60.0, 600.0, 610.0))
+
+    def test_failures_stops_and_missing_results_stay_on_the_record(self):
+        one = self.step({})
+        c = self.step(one, datetime.date(2026, 12, 1), status=[dict(self.TRIAL, status="TERMINATED")], trials=[])["cases"][0]
+        self.assertEqual(c["status"], "stopped")
+        c = self.step(one, datetime.date(2027, 3, 1), trials=[])["cases"][0]
+        self.assertEqual(c["status"], "no result found")
+
+    def test_a_later_register_date_is_kept_as_a_delay(self):
+        c = self.step(self.step({}), datetime.date(2026, 12, 1), status=[dict(self.TRIAL, done="2027-03-01")], trials=[])["cases"][0]
+        self.assertEqual((c["status"], c["delayed"], c["first_window"]["to"]), ("waiting", True, "2027-01-17"))
+
+    def test_a_delisted_company_stays_and_one_missing_day_changes_nothing(self):
+        other = [dict(self.ROW, symbol="ZZZ", name="Other Inc.")]
+        out = self.step(self.step({}), datetime.date(2026, 11, 3), rows=other, bars=[], trials=[])
+        self.assertEqual(out["cases"][0]["status"], "waiting")
+        for i in range(4, 20):
+            out = self.step(out, datetime.date(2026, 11, i), rows=other, bars=[], trials=[])
+        self.assertEqual((len(out["cases"]), out["cases"][0]["status"]), (1, "no longer listed"))
+
+    def test_one_open_case_per_company(self):
+        two = [self.TRIAL, dict(self.TRIAL, nct="NCT2", done="2026-10-01")]
+        out = self.step({}, trials=two)
+        self.assertEqual((len(out["cases"]), len(out["cases"][0]["trials"])), (1, 2))
+        self.assertEqual(len(self.step(out, trials=two)["cases"]), 1)
+
+    def test_an_unreadable_record_is_never_replaced(self):
+        import bighit as B
+        d = tempfile.mkdtemp()
+        try:
+            f = os.path.join(d, "bighit.json")
+            with open(f, "w") as h:
+                h.write("{broken")
+            with self.assertRaises(Exception):
+                B.load(f)
+            self.assertEqual(B.load(os.path.join(d, "none.json")), {})
+        finally:
+            shutil.rmtree(d)
+
+    def test_a_source_that_is_down_stops_the_run(self):
+        one = self.step({})
+        with self.assertRaises(RuntimeError):
+            self.step(one, rows=[])
+
+    def test_no_average_under_twenty_cases_and_no_tickets(self):
+        import bighit as B
+        case = {"status": "reported", "counted": True, "result": {"wording": "positive"}, "reaction": {"move": 0.1, "at_open": 0.1, "after_open": 0.0}}
+        s19, s20 = B.summary([case] * 19), B.summary([case] * 20)
+        self.assertIsNone(s19["median_move"])
+        self.assertIn("too few cases to rely on", s19["note"])
+        self.assertAlmostEqual(s20["median_move"], 0.1)
+        self.assertTrue(self.step({})["paper_only"])
+        for f in ("actions.py", "decide.py", "plans.py"):
+            with open(os.path.join(os.path.dirname(B.__file__), f), encoding="utf-8") as h:
+                self.assertNotIn("bighit", h.read())
+
+    def test_old_cash_figures_are_not_used(self):
+        import bighit as B
+
+        def fin(q):
+            h = dict(("value%d" % (i + 2), x) for i, x in enumerate(q))
+
+            def row(n, v):
+                return dict([("value1", n)] + [("value%d" % (i + 2), v) for i in range(len(q))])
+            return {"balanceSheetTable": {"headers": h, "rows": [row("Cash and Cash Equivalents", "$60,000"), row("Short-Term Investments", "--")]},
+                    "cashFlowTable": {"headers": h, "rows": [row("Net Cash Flow-Operating", "-$30,000")]}}
+        day = datetime.date(2026, 11, 2)
+        self.assertEqual(B.runway(fin(["9/30/2026", "6/30/2026"]), day)["months"], 6)
+        self.assertIsNone(B.runway(fin(["12/31/2017", "9/30/2017"]), day)["months"])
+        rich = fin(["9/30/2026", "6/30/2026"])
+        rich["balanceSheetTable"]["rows"][0]["value2"] = "$6,000,000"
+        self.assertIn("More than 5 years", B.runway(rich, day)["text"])
+        self.assertIsNone(B.runway(None, day)["months"])
+
+
 class SwapSafety2(unittest.TestCase):
     def test_a_loss_sale_wins_over_a_swap_of_the_same_holding(self):
         c = ctx()
