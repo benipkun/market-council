@@ -601,6 +601,57 @@ class SwapSafety(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class OneSwapPerIdea(unittest.TestCase):
+    # 30 Nov 2026: the answer bought TXN by selling ANT, and "other swaps" offered TXN again by selling TRGP and PFE
+    def options(self, pairs, acts=()):
+        # pairs: (sold, bought, margin); the pricing of each swap is tested elsewhere
+        cands = [{"t": t} for t in sorted(set(p[1] for p in pairs))]
+        old = A.swap_choices, A.swap_better, A.check_lines
+        A.swap_choices = lambda x, c, used=(): [{"sell": s, "margin": m} for s, t, m in pairs if t == x["t"] and s not in used]
+        A.swap_better = lambda x, o, c: {"type": "SWAP", "ticker": x["t"], "sell": {"ticker": o["sell"]}, "buy": {"ticker": x["t"]}, "margin": o["margin"]}
+        A.check_lines = lambda acts, c: (acts, [])
+        try:
+            return [(a["sell"]["ticker"], a["buy"]["ticker"]) for a in A.swap_options(cands, list(acts), {})]
+        finally:
+            A.swap_choices, A.swap_better, A.check_lines = old
+
+    def test_a_share_bought_in_the_answer_is_not_offered_again(self):
+        acts = [{"type": "SWAP", "ticker": "TXN", "sell": {"ticker": "ANT"}, "buy": {"ticker": "TXN"}}]
+        self.assertEqual(self.options([("TRGP", "TXN", .3), ("PFE", "TXN", .2)], acts), [])
+        self.assertEqual(self.options([("PFE", "TXN", .2)], [{"type": "BUY", "ticker": "TXN"}]), [])
+
+    def test_a_holding_sold_in_the_answer_is_not_sold_again(self):
+        acts = [{"type": "SWAP", "ticker": "TXN", "sell": {"ticker": "ANT"}, "buy": {"ticker": "TXN"}}, {"type": "SELL", "ticker": "PFE"}]
+        self.assertEqual(self.options([("ANT", "URI", .3), ("PFE", "URI", .2), ("TRGP", "URI", .1)], acts), [("TRGP", "URI")])
+
+    def test_each_option_is_a_different_swap_best_first(self):
+        self.assertEqual(self.options([("TRGP", "TXN", .3), ("PFE", "TXN", .2), ("TRGP", "URI", .25), ("PFE", "URI", .1)]),
+                         [("TRGP", "TXN"), ("PFE", "URI")])
+
+    def test_two_cards_for_one_share_give_one_action(self):
+        c = ctx()
+        c["cards"] = c["cards"] + [dict(c["cards"][0], id="I2", key="PEAD:NEW")]
+        c["free_cash"] = 500.0
+        for k in c["cards"]:
+            k.pop("sector", None)
+        acts, _ = A.today(c)
+        self.assertEqual([A.act_ticker(a) for a in acts if a["type"] in ("BUY", "SWAP")].count("NEW"), 1)
+
+    def test_the_check_catches_a_repeated_swap(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "state"))
+            act = {"type": "SWAP", "ticker": "X", "key": "SCORE:X", "sell": {"ticker": "OLD"}, "buy": {"ticker": "X"}, "line": "1"}
+            json.dump({"actions": [act], "swap_options": [dict(act, sell={"ticker": "OTHER"})],
+                       "final": {"headline": "DO THIS 1 THING", "text": "1", "lines": ["1"], "action_tickers": ["X", "OLD"], "action_keys": ["SCORE:X"]}},
+                      open(os.path.join(d, "state", "actions.json"), "w"))
+            json.dump({"cards": [], "keeps": {}}, open(os.path.join(d, "state", "decisions.json"), "w"))
+            self.assertTrue(any("offered more than once" in v for v in C.check(d)))
+        finally:
+            C.ROOT = "."
+            shutil.rmtree(d)
+
+
 class SwapSafety2(unittest.TestCase):
     def test_a_loss_sale_wins_over_a_swap_of_the_same_holding(self):
         c = ctx()
