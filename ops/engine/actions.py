@@ -739,6 +739,9 @@ def today(ctx):
             continue
         if sp.get("side_room_usd") is not None:
             x["cap"] = min(x["cap"], sp["side_room_usd"])
+        if x["t"] in [act_ticker(a) for a in acts]:        # two cards for one share give one action (30 Nov 2026)
+            x["skip_reason"] = "%s is already in this list through another card" % x["t"]
+            continue
         if x.get("sector") and x["sector"] in used:
             x["skip_reason"] = "for diversification: %s is already in this list for %s" % (used[x["sector"]], x["sector"])
             continue
@@ -843,20 +846,28 @@ def one_sale_each(acts):
 
 
 def swap_options(cands, acts, ctx, n=3):
-    # every other clearly-better swap, best first, for "sell this, buy this instead"
-    have = set((a["sell"]["ticker"], a["buy"]["ticker"]) for a in acts if a["type"] == "SWAP")
+    # every other clearly-better swap, best first, for "sell this, buy this instead". Each one is a different idea (30 Nov 2026:
+    # one buy of TXN was shown three times, paid by ANT, TRGP and PFE): no share is bought twice and no holding is sold twice,
+    # counting today's actions too
+    bought = set(act_ticker(a) for a in acts if a["type"] in ("BUY", "SWAP"))
+    sold = set(a["ticker"] if a["type"] == "SELL" else a["sell"]["ticker"] for a in acts if a["type"] in ("SELL", "SWAP"))
     out = []
     for x in cands:
-        if x.get("skip_reason"):
+        if x.get("skip_reason") or x["t"] in bought:
             continue
-        for o in swap_choices(x, ctx):
-            if (o["sell"], x["t"]) not in have:
-                a = swap_better(x, o, ctx)
-                if a:
-                    out.append(a)
+        for o in swap_choices(x, ctx, sold):
+            a = swap_better(x, o, ctx)
+            if a:
+                out.append(a)
     out, bad = check_lines(sorted(out, key=lambda a: -a["margin"]), ctx)
     ctx["self_check"] = (ctx.get("self_check") or []) + bad
-    out = out[:n]
+    best = []
+    for a in out:
+        if a["ticker"] not in bought and a["sell"]["ticker"] not in sold:
+            bought.add(a["ticker"])
+            sold.add(a["sell"]["ticker"])
+            best.append(a)
+    out = best[:n]
     for i, a in enumerate(out):
         a["n"], a["option"] = "ABC"[i], True
     return out

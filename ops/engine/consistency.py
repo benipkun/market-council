@@ -113,6 +113,10 @@ def check(root=None):
             [(a.get("sell") or {}).get("ticker") for a in acts.get("actions") or [] if a.get("type") == "SWAP"]
     for t in sorted(set(x for x in sells if x and sells.count(x) > 1)):
         v.append("%s is sold twice in today's answer" % t)
+    # one share is one idea, however it is paid for: the other swaps never repeat it (30 Nov 2026)
+    buys = [(a.get("buy") or {}).get("ticker") or a.get("ticker") for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) if a.get("type") == "SWAP"]
+    for t in sorted(set(x for x in buys if x and buys.count(x) > 1)):
+        v.append("a swap into %s is offered more than once" % t)
     keys = set(fin.get("action_keys") or [])
     nothing = fin["headline"].startswith("DO NOTHING")
     if nothing and fin.get("lines"):
