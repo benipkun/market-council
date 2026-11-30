@@ -11,7 +11,7 @@ name: Back-checks
 on:
   push:
     branches: [main]
-    paths: ["ops/engine/history.py", "ops/engine/quant.py", "ops/engine/forecast.py", "ops/engine/track.py", "ops/engine/plans.py", ".github/workflows/history.yml"]
+    paths: ["ops/engine/history.py", "ops/engine/quant.py", "ops/engine/forecast.py", "ops/engine/track.py", "ops/engine/plans.py", "ops/engine/bighit.py", ".github/workflows/history.yml"]
   schedule:
     - cron: "10 23 * * 1-5"
   workflow_dispatch:
@@ -59,6 +59,9 @@ jobs:
           if python ops/engine/history.py > /tmp/history.txt 2>&1; then echo "history: ok"; else echo "history: FAILED (details in the private records, state/logs/history.txt)"; echo history >> /tmp/failed; fi
           # the event study (21 Nov 2026): every 8-K of the shares above against the S&P 500 fund, from the same price files
           if python ops/engine/events.py > /tmp/events.txt 2>&1; then echo "events: ok"; else echo "events: FAILED (details in the private records, state/logs/events.txt)"; echo events >> /tmp/failed; fi
+          # the Big hit tracker (30 Nov 2026): paper only, its own record of upcoming trial results
+          if timeout 900 python ops/engine/bighit.py > /tmp/bighit.txt 2>&1; then echo "bighit: ok"; else echo "bighit: FAILED (details in the private records, state/logs/bighit.txt)"; echo bighit >> /tmp/failed; fi
+          { date -u +%Y-%m-%dT%H:%MZ; cat /tmp/bighit.txt; } > state/logs/bighit.txt
           { date -u +%Y-%m-%dT%H:%MZ; cat /tmp/events.txt; } > state/logs/events.txt
           { date -u +%Y-%m-%dT%H:%MZ; cat /tmp/history.txt; } > state/logs/history.txt
       # Keep whatever history was fetched even if a later step fails, so the next run does not start from nothing.
