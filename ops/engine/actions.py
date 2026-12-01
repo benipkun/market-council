@@ -325,8 +325,8 @@ def mix_note(x, ctx):
 
 
 def mark_tier(a, x):
-    # tier 1 beats the index fund; tier 2 makes money but trails it, and says so on the line
-    a["tier"] = 1 if (tier(x) == 1 and (a.get("expected_usd") or 0) > (a.get("index_usd") or 0)) else 2
+    # a real ticket is always above the S&P 500 (1 Dec 2026). Tier 2 is only a safety net: it would say so on the line
+    a["tier"] = 1 if wins(a) else 2
     if a["tier"] == 2:
         a["flags"].append("trails the S&P 500")
         a["line"] += " Makes money but trails the S&P 500: expected %s$%s against %s$%s over the same time in the S&P 500 (a comparison only)." % (

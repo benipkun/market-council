@@ -1297,6 +1297,50 @@ class BeatTheSP500(unittest.TestCase):
         finally:
             A.wins = old
 
+    def test_a_failed_run_never_brings_back_tickets_made_under_old_rules(self):
+        old_ticket = {"headline": "DO THIS 1 THING", "lines": ["1. BUY 2 OLDIDEA."], "text": "x", "action_keys": ["K"], "action_tickers": ["OLDIDEA"]}
+        wrong_run = {"headline": "DO THIS 1 THING", "lines": ["1. BUY 2 WRONG."], "text": "y", "action_keys": ["W"], "action_tickers": ["WRONG"]}
+        for good, shown in (({"final": old_ticket}, False), ({"final": old_ticket, "rules": "an older set"}, False), (None, False), ("damaged", False),
+                            ({"final": old_ticket, "rules": C.RULES}, True)):
+            d = tempfile.mkdtemp()
+            try:
+                os.makedirs(os.path.join(d, "state"))
+                C.ROOT = d
+                with open(os.path.join(d, "state", "actions.json"), "w") as f:
+                    json.dump({"actions": [], "final": wrong_run}, f)
+                if good is not None:
+                    with open(os.path.join(d, "state", "actions_last_good.json"), "w") as f:
+                        json.dump(good, f)
+                brief = sys.modules.get("render_brief")
+                sys.modules["render_brief"] = type(sys)("render_brief")        # the real one writes a brief next to the public code
+                sys.modules["render_brief"].main = lambda: None
+                try:
+                    C.fail(["a problem"])
+                finally:
+                    sys.modules.pop("render_brief")
+                    if brief:
+                        sys.modules["render_brief"] = brief
+                with open(os.path.join(d, "state", "actions.json")) as f:
+                    fin = json.load(f)["final"]
+                self.assertNotIn("WRONG", json.dumps(fin))                    # the answer that failed its checks is never shown either
+                self.assertEqual("OLDIDEA" in json.dumps(fin), shown, good)
+                self.assertTrue(fin["stale"])
+                if not shown:
+                    self.assertEqual((fin["headline"], fin["lines"], fin["action_keys"], fin["action_tickers"]), ("DO NOTHING TODAY", [], [], []))
+                    self.assertIn("failed its checks", fin["reason"])
+            finally:
+                C.ROOT = "."
+                shutil.rmtree(d)
+        with open(os.path.join(HERE, "..", "ops", "engine", "consistency.py"), encoding="utf-8") as f:
+            self.assertIn('"rules": RULES', f.read())
+
+    def test_a_real_ticket_never_says_it_trails_the_sp500(self):
+        c = ctx()
+        c["fct"]["NEW"]["h"]["1m"]["f"]["beat"]["p"] = 0.4                     # the Forecaster doubts it, but its estimate is above the S&P 500
+        a = self.buys(A.today(c)[0])[0]
+        self.assertTrue(A.wins(a))
+        self.assertNotIn("trails", a["line"] + " ".join(a["flags"]))
+
     def test_the_check_catches_a_ticket_below_the_sp500(self):
         d = tempfile.mkdtemp()
         try:
