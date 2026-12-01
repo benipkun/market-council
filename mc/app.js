@@ -131,14 +131,16 @@ return '<button class="lrow" data-mc="pos" data-t="'+esc(p.t)+'"><span class="a"
 '<span class="b">volatility '+p1(a.vol_1y,0)+" "+MID+" share of risk "+p1(hp.risk_share,0)+'</span><span class="b r">'+(MC.pfVisible()?MC.money(p.mv):"")+'</span></button>';}).join("");}
 /* Today's move of the shares held now, from each share's own last close. Null unless every share has one for the same day. */
 function dayChange(tr){var ps=(tr&&tr.positions)||[],a=0,b=0,day=null,ok=ps.length>0;
-ps.forEach(function(p){var q=num(p.qty),x=num(p.last_price),c=num(p.prev_close),t=p.price_as_of,d=String(t||"").slice(0,10);
+ps.forEach(function(p){if(num(p.qty)===0)return;var q=num(p.qty),x=num(p.last_price),c=num(p.prev_close),t=p.price_as_of,d=String(t||"").slice(0,10);
 if(!(q>0&&x>0&&c>0)||!(Date.parse(t)<=Date.now()+120000)||(day&&d!==day)){ok=false;return;}day=d;a+=q*c;b+=q*x;});
 return ok&&a>0?{usd:b-a,pct:b/a-1,day:day}:null;}
 /* The period changes with the value on the screen as their last point: the same sums as nav_ranges in engine.py, without
    deposits and withdrawals. One made after the last price day counts in the last point, because its cash is there already. */
-function liveRanges(vc,tr,hist,led){var date=String((tr&&tr.prices_as_of)||"").slice(0,10),nav=num(tr&&tr.nav),days=(hist||[]).map(function(d){return {date:d.date,nav:num(d.nav)};});
+function newestPrice(tr){return ((tr&&tr.positions)||[]).map(function(p){return p.price_as_of;}).filter(function(t){return Date.parse(t)<=Date.now()+120000;}).sort().pop()||null;}
+/* the value belongs to the day of the newest price in it: one share with an older price must not move today to another day */
+function liveRanges(vc,tr,hist,led){var at=newestPrice(tr),date=String(at||"").slice(0,10),nav=num(tr&&tr.nav),days=(hist||[]).map(function(d){return {date:d.date,nav:num(d.nav)};});
 var wd=new Date(date+"T12:00:00Z").getUTCDay(),n=days.length;
-if(!/^\d{4}-\d\d-\d\d$/.test(date)||!(Date.parse(tr.prices_as_of)<=Date.now()+120000)||!(nav>0)||!n||wd===0||wd===6||date<days[n-1].date)return vc;
+if(!/^\d{4}-\d\d-\d\d$/.test(date)||!(nav>0)||!n||wd===0||wd===6||date<days[n-1].date)return vc;
 if(days[n-1].date===date)days[n-1].nav=nav;else days.push({date:date,nav:nav});
 n=days.length;if(n<2)return vc;var flows={};
 ((led&&led.entries)||[]).forEach(function(e){if(e.status!=="applied"||e.undone_by||(e.action!=="deposit"&&e.action!=="withdraw"))return;

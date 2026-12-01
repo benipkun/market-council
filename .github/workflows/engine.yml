@@ -107,7 +107,7 @@ jobs:
           say() { echo "$1" >&3; }
           git config user.name "Market Council Engine"
           git config user.email "engine@market-council.local"
-          git add -A state research brief outbox inbox treasury/snapshot.json ops/engine/actions.py ops/engine/proof.py ops/engine/trust.py ops/engine/files.py ops/engine/fees.py ops/engine/news.py ops/engine/keeper.py ops/engine/answer.py ops/engine/agent_questions.md
+          git add -A state research brief outbox inbox ops/engine/actions.py ops/engine/proof.py ops/engine/trust.py ops/engine/files.py ops/engine/fees.py ops/engine/news.py ops/engine/keeper.py ops/engine/answer.py ops/engine/agent_questions.md
           if git diff --cached --quiet; then say "Nothing changed."; else
             git commit -q -m "Engine: results $(date -u +%Y-%m-%dT%H:%MZ)"
             # Only state/, research/, brief/, phone messages (outbox/) and the action-list script the inbox routine runs are saved. Drop anything else the run touched, or git refuses to replay the commit on newer records.
@@ -128,6 +128,28 @@ jobs:
             say "Results saved."
           fi
           if [ -s /tmp/failed ]; then say "Failed: $(tr '\n' ' ' < /tmp/failed)"; exit 1; fi
+      - name: Apply the closing prices to the newest books
+        # Never part of the save above: there the engine's minutes-old copy could win over a trade, a deposit or a newer
+        # price (1 Dec 2026). This always starts from the newest books and changes prices and values only.
+        if: ${{ !cancelled() && github.event.inputs.quick != '1' }}
+        run: |
+          mkdir -p /tmp/mark && cp _code/ops/engine/keeper.py _code/ops/engine/prices.py /tmp/mark/
+          exec 3>&1 >/tmp/mark_git.txt 2>&1
+          git config user.name "Market Council Engine"
+          git config user.email "engine@market-council.local"
+          ok=no
+          for i in 1 2 3 4; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            if ! MC_ROOT=. python /tmp/mark/keeper.py mark > /tmp/mark.txt 2>&1; then echo "closing prices: FAILED" > /tmp/mark.txt; break; fi
+            git add -A treasury/snapshot.json
+            if git diff --cached --quiet; then ok=yes; break; fi
+            git commit -q -m "Closing prices $(date -u +%Y-%m-%dT%H:%MZ)"
+            if git push -q origin HEAD:main; then ok=yes; break; fi
+            sleep 6
+          done
+          exec >&3 2>&1
+          cat /tmp/mark.txt
+          [ "$ok" = yes ]
       # GitHub starts scheduled jobs late, sometimes by many hours, so every engine run also starts the health check.
       - name: Start the health check
         if: always()

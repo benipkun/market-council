@@ -1253,6 +1253,108 @@ class LivePrices(unittest.TestCase):
             prices.sources = old
 
 
+def job_file_faults(text):
+    """Step lines that fall outside their job (a few spaces lost make the whole job file invalid). Standard library only."""
+    bad, inside, block = [], False, None
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        pad = len(line) - len(line.lstrip())
+        if line.rstrip() == "    steps:":
+            inside, block = True, None
+            continue
+        if inside and re.fullmatch(r"  [A-Za-z][A-Za-z0-9_-]*:", line.rstrip()):          # the next job
+            inside = False
+        if not inside or (block is not None and pad > block):
+            continue
+        block = None
+        step = line.lstrip()
+        if pad < 6 or chr(9) in line[:pad] or (not step.startswith("#") and (pad not in (6, 8, 10, 12) or (pad == 6 and not step.startswith("- ")))):
+            bad.append("line %d: %s" % (n, step[:50]))
+        if re.search(r": *[|>][-+]?$", line.rstrip()):
+            block = pad
+    return bad
+
+
+class JobFilesKeepTheirShape(unittest.TestCase):
+    # 1 Dec 2026: a step lost four spaces in every line, so the whole engine file was invalid, and every other test still passed
+    def test_every_step_line_stays_inside_its_job(self):
+        folder = os.path.join(HERE, "..", ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                self.assertEqual(job_file_faults(f.read()), [], name)
+
+    def test_lost_spaces_are_found(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "engine.yml"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        i = next(k for k, x in enumerate(lines) if "- name: Apply the closing prices" in x)
+        j = next(k for k, x in enumerate(lines) if k > i and "- name:" in x)
+        broken = lines[:i + 1] + [x[4:] for x in lines[i + 1:j]] + lines[j:]
+        self.assertTrue(job_file_faults(chr(10).join(broken)))
+
+
+class TheEngineNeverOverwritesTheBooks(unittest.TestCase):
+    # 1 Dec 2026: the engine saved its own minutes-old copy of the books, and its lines won over a deposit logged meanwhile
+    def read(self, name):
+        with open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_job_replays_an_old_copy_of_the_books(self):
+        folder = os.path.join(HERE, "..", ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            for line in self.read(name).split("\n"):
+                if "git add" in line and "treasury" in line:
+                    self.assertEqual(line.split("git add", 1)[1].strip(), "-A treasury/snapshot.json", name)
+                self.assertFalse("git add" in line and re.search(r"git add (-A )?([.]|-A)\s*$", line.strip()), name)
+
+    def test_the_engine_marks_the_newest_books_in_its_own_step(self):
+        y = self.read("engine.yml")
+        step = y[y.index("- name: Apply the closing prices to the newest books"):]
+        step = step[:step.index("- name:", 10)]
+        a, b, c = step.index("git reset -q --hard origin/main"), step.index("keeper.py mark"), step.index("git push -q origin HEAD:main")
+        self.assertTrue(a < b < c)
+        self.assertNotIn("rebase", step)
+
+    def mark(self, saved, close, now, **kw):
+        import keeper
+        s = {"cash": 5.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "cost_basis": 1.0, "last_price": 89.0, "market_value": 890.0, "price_as_of": saved}, **kw)]}
+        return keeper.remark(s, {"NEW": close}, now), s["positions"][0], s
+
+    def test_an_unfinished_day_is_never_used_as_a_close(self):
+        for now in ("2026-12-01T19:30:00Z", "2026-12-01T21:10:00Z"):
+            ch, p, s = self.mark("2026-12-01T19:00:00Z", ("2026-12-01", 95.0), now)
+            self.assertEqual((ch, p["last_price"], p["price_as_of"]), ([], 89.0, "2026-12-01T19:00:00Z"), now)
+
+    def test_a_finished_close_repairs_an_earlier_price_but_not_the_real_close(self):
+        ch, p, s = self.mark("2026-12-01T20:30:00Z", ("2026-12-01", 95.0), "2026-12-01T21:40:00Z")
+        self.assertEqual((ch, p["last_price"], s["nav"], s["cash"], p["qty"], p["cost_basis"]), (["NEW"], 95.0, 955.0, 5.0, 10.0, 1.0))
+        self.assertEqual(self.mark("2026-12-01T21:00:03Z", ("2026-12-01", 95.0), "2026-12-01T21:40:00Z")[1]["last_price"], 89.0)
+        self.assertEqual(self.mark("2026-07-01T20:00:02Z", ("2026-07-01", 95.0), "2026-07-01T21:40:00Z")[1]["last_price"], 89.0)   # summer close
+
+    def test_a_false_future_stamp_does_not_block_the_close_and_the_close_gets_its_real_time(self):
+        ch, p, s = self.mark("2026-12-02T21:00:00Z", ("2026-12-01", 95.0), "2026-12-02T06:40:00Z")
+        self.assertEqual((p["last_price"], p["price_as_of"]), (95.0, "2026-12-01T21:00:00Z"))
+        self.assertEqual(self.mark("2026-06-30T20:00:00Z", ("2026-07-01", 95.0), "2026-07-01T21:40:00Z")[1]["price_as_of"], "2026-07-01T20:00:00Z")
+
+    def test_mark_changes_only_the_prices_of_the_books_it_is_given(self):
+        import keeper
+        d, old = tempfile.mkdtemp(), (keeper.ROOT, keeper.last_close, keeper.now_iso)
+        try:
+            os.makedirs(os.path.join(d, "treasury"))
+            p = os.path.join(d, "treasury", "snapshot.json")
+            with open(p, "w") as f:
+                json.dump({"cash": 777.0, "prices_requests": ["prices-1"], "positions": [{"ticker": "NEW", "qty": 2.0, "last_price": 80.0, "market_value": 160.0, "price_as_of": "2026-11-30T15:00:00Z"}]}, f)
+            keeper.ROOT, keeper.last_close, keeper.now_iso = d, (lambda t: ("2026-12-01", 90.0)), (lambda: "2026-12-01T21:40:00Z")
+            keeper.mark()
+            with open(p) as f:
+                s = json.load(f)
+            self.assertEqual((s["cash"], s["prices_requests"], s["positions"][0]["market_value"], s["nav"]), (777.0, ["prices-1"], 180.0, 957.0))
+            self.assertEqual(os.listdir(d), ["treasury"])
+        finally:
+            keeper.ROOT, keeper.last_close, keeper.now_iso = old
+            shutil.rmtree(d)
+
+
 class DayChangeFromTheRealClose(unittest.TestCase):
     # 1 Dec 2026: the day change started from yesterday's last saved value, and that had used frozen prices
     NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
@@ -1290,7 +1392,7 @@ class DayChangeFromTheRealClose(unittest.TestCase):
     def test_the_portfolio_screen_uses_both(self):
         with open(os.path.join(HERE, "..", "mc", "app.js"), encoding="utf-8") as f:
             js = f.read()
-        self.assertTrue("function dayChange(" in js and "prev_close" in js and "function liveRanges(" in js)
+        self.assertTrue("function dayChange(" in js and "prev_close" in js and "function liveRanges(" in js and "function newestPrice(" in js)
 
 
 class UpdateOnPressAndWhenNeeded(unittest.TestCase):
@@ -1320,6 +1422,13 @@ class UpdateOnPressAndWhenNeeded(unittest.TestCase):
         for bad in ("2026-12-01T21:00:00Z", None, "soon"):
             self.assertIn("time", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(at=bad)))
         self.assertIn("value", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(market_value=90.0)))
+
+    def test_new_figures_inside_the_same_warning_are_not_a_new_warning(self):
+        def with_note(n, **kw):
+            return self.snap(price_note="Sources disagree (CNBC $%s, Nasdaq $95.00), so the older price is kept." % n, **kw)
+        self.assertIsNone(self.need(with_note("90.10"), with_note("1,090.00")))
+        self.assertIsNone(self.need(self.snap(price_held={"why": "split", "since": "a"}), self.snap(price_held={"why": "one", "since": "a"})))
+        self.assertIn("warning", self.need(self.snap(price_note="No fresh price from CNBC or Nasdaq."), with_note("90.10")))
 
     def test_an_old_price_with_nothing_newer_is_not_saved_again_and_again(self):
         old = self.snap(at="2026-12-01T16:00:00Z")
@@ -1355,26 +1464,30 @@ class UpdateOnPressAndWhenNeeded(unittest.TestCase):
         return x, x
 
     def test_a_press_always_updates_and_says_which_press_it_answered(self):
-        ch, s, left = self.run_job(self.q(100.1), ["prices-20261201T190800Z.json", "prices-20261201T190930Z.json"])
-        self.assertEqual((s["positions"][0]["last_price"], s["prices_request"], s["prices_checked"], left), (100.1, "prices-20261201T190930Z", "2026-12-01T19:10:00Z", []))
+        two = ["prices-20261201T190800Z-ab12c", "prices-20261201T190930Z"]
+        ch, s, left = self.run_job(self.q(100.1), [x + ".json" for x in two], old=dict(self.snap(), prices_requests=["prices-%d" % n for n in range(30)]))
+        self.assertEqual((s["positions"][0]["last_price"], s["prices_requests"][-2:], s["prices_checked"], left), (100.1, two, "2026-12-01T19:10:00Z", []))
+        self.assertEqual(len(s["prices_requests"]), 20)
+        self.assertEqual(self.run_job(self.q(100.1), ["prices-1.json"], old=dict(self.snap(), prices_requests="damaged"))[1]["prices_requests"], ["prices-1"])
         ch, s, left = self.run_job(self.q(100.1))                       # the same small move without a press
         self.assertEqual((ch, s["positions"][0]["last_price"], "prices_request" in s), ([], 100.0, False))
+        self.assertNotIn("prices_requests", s)
 
     def test_a_press_is_answered_even_with_no_prices_or_a_closed_market(self):
         night = datetime.datetime(2026, 12, 1, 23, 50, tzinfo=datetime.timezone.utc)
         ch, s, left = self.run_job(({}, {}), ["prices-20261201T235000Z.json"], night)
-        self.assertEqual((s["prices_request"], left, s["positions"][0]["last_price"]), ("prices-20261201T235000Z", [], 100.0))
+        self.assertEqual((s["prices_requests"], left, s["positions"][0]["last_price"]), (["prices-20261201T235000Z"], [], 100.0))
 
     def test_an_odd_request_name_is_never_copied_into_the_books(self):
         ch, s, left = self.run_job(self.q(100.1), ["prices-<b>.json"] if os.name != "nt" else ["prices-bad name.json"])
-        self.assertEqual((s["prices_request"], left), ("", []))
+        self.assertEqual((s["prices_requests"], left), ([], []))
 
     def test_the_button_waits_for_its_own_result_on_both_portfolio_screens(self):
         def read(*p):
             with open(os.path.join(HERE, "..", *p), encoding="utf-8") as f:
                 return f.read()
         js = read("mc", "p18.js")
-        for x in ("prices_request", "v-map", "p18-pf", "Update prices now"):
+        for x in ("prices_requests", "indexOf(id)", "Math.random", "v-map", "p18-pf", "Update prices now"):
             self.assertIn(x, js)
         self.assertNotIn("Cboe", js)
         self.assertIn('id="p18-pf"', read("index.html"))

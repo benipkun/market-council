@@ -285,6 +285,13 @@ def after_close(t):
     return ny.time() >= (datetime.time(13, 0) if ny.strftime("%Y-%m-%d") in HALF_DAYS else datetime.time(16, 0))
 
 
+def kind(p):
+    def text(x):
+        return re.sub(r"[$]?\d[\d.,]*", "#", str(x or ""))
+    w = p.get("price_warning")
+    return text(p.get("price_note")), bool(p.get("price_held")), text(w.get("text") if isinstance(w, dict) else w)
+
+
 def needed(old, new, now):
     """Why the new prices must be saved without a press, or None: a warning or hold began or ended, a saved time or value is
     wrong, a share moved 1% or all of them together 0.5%, the saved prices are an hour old, or the market has closed."""
@@ -295,7 +302,8 @@ def needed(old, new, now):
         o = was.get(p.get("ticker")) or {}
         if not number(p.get("qty")):
             continue
-        if any(p.get(k) != o.get(k) for k in ("price_note", "price_held", "price_warning")):
+        # only a different kind of warning counts: new figures inside the same one do not
+        if kind(p) != kind(o):
             return "a price warning began or ended"
         t0, t1 = when(o.get("price_as_of")), when(p.get("price_as_of"))
         if p.get("price_as_of") != o.get("price_as_of") and (not t0 or t0 > now):
@@ -332,9 +340,10 @@ def run(force=False):
         return []
     snap["prices_checked"] = iso(now)
     if reqs:
-        # the newest press this answers, so the app can wait for its own result
-        name = os.path.basename(reqs[-1])[:-len(".json")]
-        snap["prices_request"] = name if re.fullmatch(r"prices-[0-9TZ]{1,20}", name) else ""
+        # the presses already answered (the last 20), so the app can wait for its own one, whatever its clock says
+        done = [x for x in snap.get("prices_requests") or [] if isinstance(x, str)] if isinstance(snap.get("prices_requests"), list) else []
+        names = [os.path.basename(r)[:-len(".json")] for r in reqs]
+        snap["prices_requests"] = (done + [n for n in names if re.fullmatch(r"prices-[0-9TZ]{1,20}(-[a-z0-9]{1,8})?", n)])[-20:]
     with open(p, "w", encoding="utf-8") as f:
         json.dump(snap, f, indent=1)
         f.write("\n")

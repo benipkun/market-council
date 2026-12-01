@@ -16,10 +16,10 @@ if(warn.length)say("Checked. Look at the price warning for "+warn.join(", ")+" i
 else say("Done. "+(t?"The oldest price is from "+clockOf(t)+".":"")+(t&&Date.now()-Date.parse(t)>1800000?" Nothing newer was found. Outside US market hours this is the last regular price.":""),"ok");}
 function look(id,until){setTimeout(function(){if(press!==id)return;
 MC.get("treasury/snapshot.json").then(function(s){if(press!==id)return;
-if(s&&String(s.prices_request||"")>=id){press=null;M.X.snapb=s;MC.S.treasury=s;MC.load();M.reload();result(s);return;}
+if(s&&Array.isArray(s.prices_requests)&&s.prices_requests.indexOf(id)>=0){press=null;M.X.snapb=s;MC.S.treasury=s;MC.load();M.reload();result(s);return;}
 if(Date.now()>until){press=null;say("No result after 5 minutes. The prices shown are still the earlier ones. Press again, and if it fails twice, tell me.","warn");return;}look(id,until);})
 .catch(function(){if(press!==id)return;if(Date.now()>until){press=null;say("The connection failed, so the result is not known. Press again later.","warn");}else look(id,until);});},10000);}
-function ask(){if(press)return;var id="prices-"+stamp();press=id;say("Sending"+String.fromCharCode(8230));
+function ask(){if(press)return;var id="prices-"+stamp()+"-"+Math.random().toString(36).slice(2,7);press=id;say("Sending"+String.fromCharCode(8230));
 put("requests/"+id+".json","Market Council: refresh prices",JSON.stringify({at:new Date().toISOString()})+NL).then(function(err){
 if(err){press=null;say(err+" Nothing was updated.","warn");return;}say("Getting new prices. This usually takes one or two minutes"+String.fromCharCode(8230));look(id,Date.now()+300000);});}
 function oldest(s){return ((s||{}).positions||[]).map(function(p){return p.price_as_of;}).filter(function(t){return t&&Date.parse(t)<=Date.now()+120000;}).sort()[0]||null;}

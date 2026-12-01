@@ -53,23 +53,34 @@ def last_close(sym):
 
 
 def remark(snap, closes, now):
+    import prices as PX               # only here: the question job copies this file without the price code
     # bring every holding to its latest close the way the routines do: market value scales with the price; cash,
     # share counts and cost are never touched
     changed = []
+
+    def own_price(p):
+        # no close to use for this share: its value must still be shares x the last price the books hold, never the cost
+        # a trade entry wrote as its value
+        lp = float(p.get("last_price") or 0)
+        if p.get("qty") not in (None, "") and lp > 0:
+            v = round(float(p["qty"]) * lp, 2)
+            if abs(v - float(p.get("market_value") or 0)) >= 0.01:
+                p["market_value"] = v
+                changed.append(p["ticker"])
     for p in snap.get("positions") or []:
         d, q = closes.get(p.get("ticker"), (None, None))
         if not q or q <= 0:
-            # no close for this share (one the engine does not price yet): its value must still be shares x the last
-            # price the books hold, never the cost a trade entry wrote as its value
-            lp = float(p.get("last_price") or 0)
-            if p.get("qty") not in (None, "") and lp > 0:
-                v = round(float(p["qty"]) * lp, 2)
-                if abs(v - float(p.get("market_value") or 0)) >= 0.01:
-                    p["market_value"] = v
-                    changed.append(p["ticker"])
+            own_price(p)
             continue
-        if str(p.get("price_as_of") or "")[:10] > d:
+        # a daily figure counts as the close only once that day is over, and it never replaces the real closing trade
+        if d > now[:10] or (d == now[:10] and now[11:16] < "21:15"):
+            own_price(p)
             continue
+        saved = PX.when(p.get("price_as_of"))
+        if saved and PX.iso(saved) <= now and (PX.iso(saved)[:10] > d or (PX.iso(saved)[:10] == d and PX.after_close(saved))):
+            own_price(p)
+            continue
+        closed = PX.iso(PX.new_york(datetime.datetime.strptime(d + (" 13:00" if d in PX.HALF_DAYS else " 16:00"), "%Y-%m-%d %H:%M")))
         lp = float(p.get("last_price") or 0)
         old_value = float(p.get("market_value") or 0)
         # shares x close whenever the share count is known; scaling the old value would carry a wrong value forward for ever
@@ -79,11 +90,11 @@ def remark(snap, closes, now):
             p["market_value"] = round(float(p.get("market_value") or 0) * q / lp, 2)
         else:
             continue
-        if abs(q - lp) > 1e-9 or str(p.get("price_as_of") or "")[:10] != d or abs(p["market_value"] - old_value) >= 0.01:
+        if abs(q - lp) > 1e-9 or p.get("price_as_of") != closed or abs(p["market_value"] - old_value) >= 0.01:
             changed.append(p["ticker"])
         if str(p.get("price_as_of") or "")[:10] != d:
             p.pop("prev_close", None)                  # the last close belongs to one trading day only
-        p["last_price"], p["price_as_of"] = round(q, 4), d + "T21:00:00Z"
+        p["last_price"], p["price_as_of"] = round(q, 4), closed
         p["price_source"] = "Daily close"
         p.pop("price_note", None)
     if not changed:
@@ -129,15 +140,24 @@ def ecb_rates():
     return {"date": max(d1, d2), "usd_huf": usd, "eur_huf": eur, "source": "ECB reference rate"}
 
 
-def books(now):
+def mark():
+    """Put the closes on the books that are here. The engine runs it a second time on the newest books, as its own small save,
+    so its older copy never replaces a trade, a deposit or a newer price (1 Dec 2026)."""
     snap = rj("treasury/snapshot.json")
+    if not snap:
+        return []
+    closes = dict((p.get("ticker"), last_close(p.get("ticker"))) for p in snap.get("positions") or [] if p.get("ticker"))
+    changed = remark(snap, closes, now_iso())
+    if changed:
+        wj("treasury/snapshot.json", snap)
+    return changed
+
+
+def books(now):
     out = []
-    if snap:
-        closes = dict((p.get("ticker"), last_close(p.get("ticker"))) for p in snap.get("positions") or [] if p.get("ticker"))
-        changed = remark(snap, closes, now)
-        if changed:
-            wj("treasury/snapshot.json", snap)
-            out.append("books re-priced: %d holding%s" % (len(changed), "" if len(changed) == 1 else "s"))
+    changed = mark()
+    if changed:
+        out.append("books re-priced: %d holding%s" % (len(changed), "" if len(changed) == 1 else "s"))
     fx = rj("state/fx.json", {"rates": []}) or {"rates": []}
     rates = fx.get("rates") or []
     if not rates or rates[-1].get("date", "") < now[:10]:
@@ -228,5 +248,8 @@ def asks(now, wait_min=WAIT_MIN):
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "books"
     t = now_iso()
-    for line in (books(t) if what == "books" else asks(t)):
-        print("keeper:", line)
+    if what == "mark":
+        print("closing prices: %d updated" % len(mark()))          # a count only: the engine prints it in a public log
+    else:
+        for line in (books(t) if what == "books" else asks(t)):
+            print("keeper:", line)
