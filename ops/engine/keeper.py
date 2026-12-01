@@ -82,6 +82,8 @@ def remark(snap, closes, now):
         if abs(q - lp) > 1e-9 or str(p.get("price_as_of") or "")[:10] != d or abs(p["market_value"] - old_value) >= 0.01:
             changed.append(p["ticker"])
         p["last_price"], p["price_as_of"] = round(q, 4), d + "T21:00:00Z"
+        p["price_source"] = "Daily close"
+        p.pop("price_note", None)
     if not changed:
         return []
     cash = float(snap.get("cash") or 0)

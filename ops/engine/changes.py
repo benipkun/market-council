@@ -27,13 +27,15 @@ def rj(rel, d=None):
 
 def check(now=None, quote=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    quote = quote or P.quote
     dig = rj("digests/latest.json", {}) or {}
     since = str(dig.get("as_of") or "")
     tech = dig.get("technicals") or {}
     held = set(p.get("ticker") for p in (rj("treasury/snapshot.json", {}) or {}).get("positions") or [] if p.get("ticker"))
     watch = set(str(x.get("ticker") if isinstance(x, dict) else x) for x in (rj("state/known_companies.json", {}) or {}).get("tickers") or [])
     reasons, moves, checked, wanted = [], {}, [], 0
+    if not quote:
+        got = P.quotes(held | watch, now)          # one request for all shares, so a slow source cannot use up the job's time
+        quote = lambda t: got.get(t) or (None, None)
     for t in sorted(held | watch):
         then = (tech.get(t) or {}).get("price")
         if not then:

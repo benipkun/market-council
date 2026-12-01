@@ -1031,12 +1031,12 @@ class LivePrices(unittest.TestCase):
     # looked newer than every later price that day. The stamp is now always the time of the trade itself.
     NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
 
-    def q(self, px, at="2026-12-01T19:09:00Z", ccy="USD"):
-        return {"px": px, "at": at, "ccy": ccy}
+    def q(self, px, at="2026-12-01T19:09:00Z", ccy="USD", **kw):
+        return dict({"px": px, "at": at, "ccy": ccy}, **kw)
 
     def go(self, cnbc=None, nasdaq=None, now=None, **pos):
         import prices
-        s = {"cash": 100.0, "nav": 900.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-12-01T14:00:00Z"}, **pos)]}
+        s = {"cash": 100.0, "nav": 900.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-12-01T15:00:00Z"}, **pos)]}
         ch = prices.refresh(s, now=now or self.NOW, get=lambda ts: ({"NEW": cnbc} if cnbc else {}, {"NEW": nasdaq} if nasdaq else {}))
         return ch, s["positions"][0], s
 
@@ -1058,10 +1058,10 @@ class LivePrices(unittest.TestCase):
             self.assertEqual((s["positions"][0]["last_price"], s["positions"][0]["price_as_of"]), (px, at))
 
     def test_bad_quotes_are_refused(self):
-        for bad in (self.q(90.0, "2026-12-01T21:00:00Z"), self.q(90.0, "2026-12-01T13:00:00Z"), self.q(90.0, ccy="EUR"), self.q(0.0), self.q(float("nan")), self.q(90.0, "soon"),
+        for bad in (self.q(90.0, "2026-12-01T21:00:00Z"), self.q(90.0, "2026-12-01T14:45:00Z"), self.q(90.0, ccy="EUR"), self.q(0.0), self.q(float("nan")), self.q(90.0, "soon"),
                     self.q(90.0, None), {"px": "x"}, "text"):
             ch, p, s = self.go(bad)
-            self.assertEqual((p["last_price"], p["price_as_of"]), (80.0, "2026-12-01T14:00:00Z"), bad)
+            self.assertEqual((p["last_price"], p["price_as_of"]), (80.0, "2026-12-01T15:00:00Z"), bad)
             self.assertIn("No fresh price", p["price_note"])
 
     def test_sources_that_disagree_change_nothing_and_say_so(self):
@@ -1077,7 +1077,7 @@ class LivePrices(unittest.TestCase):
         self.assertEqual(self.go(None, self.q(90.0))[1]["last_price"], 90.0)
 
     def test_nothing_new_saves_nothing_and_a_wrong_value_is_corrected(self):
-        same = self.q(80.0, "2026-12-01T14:00:00Z")
+        same = self.q(80.0, "2026-12-01T15:00:00Z")
         self.assertEqual(self.go(same, same)[0], [])
         ch, p, s = self.go(same, same, market_value=1000.0)
         self.assertEqual((ch, p["market_value"], s["nav"]), (["NEW"], 800.0, 900.0))
@@ -1102,6 +1102,74 @@ class LivePrices(unittest.TestCase):
         self.assertIsNone(n("Dec 1, 2026 6:00 PM ET", "After-Hours"))
         self.assertIsNone(prices.read_nasdaq({"data": None}))
         self.assertEqual(prices.read_cnbc("text"), {})
+
+    def test_only_regular_hours_prices_are_used(self):
+        late = datetime.datetime(2026, 12, 1, 23, 30, tzinfo=datetime.timezone.utc)
+        for at in ("2026-12-01T14:29:00Z", "2026-12-01T21:10:00Z", "2026-12-01T23:00:00Z", "2026-11-28T17:00:00Z"):       # early, late, evening, a Saturday
+            self.assertEqual(self.go(self.q(90.0, at), self.q(90.0, at), now=late, price_as_of="2026-11-25T15:00:00Z")[1]["last_price"], 80.0, at)
+        for at in ("2026-12-01T14:30:00Z", "2026-12-01T21:00:00Z", "2026-12-01T21:01:30Z"):
+            self.assertEqual(self.go(self.q(90.0, at), None, now=late, price_as_of="2026-11-25T15:00:00Z")[1]["last_price"], 90.0, at)
+        summer = datetime.datetime(2026, 7, 1, 19, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(self.go(self.q(90.0, "2026-07-01T13:30:00Z"), None, now=summer, price_as_of=None)[1]["last_price"], 90.0)
+
+    def test_the_comparison_survives_a_newer_saved_time(self):
+        # Nasdaq gives whole minutes, so it can look older than a saved CNBC second: it must still be compared
+        cn, nq = self.q(101.0, "2026-12-01T18:01:10Z"), self.q(130.0, "2026-12-01T18:00:00Z")
+        ch, p, s = self.go(cn, nq, last_price=100.0, market_value=1000.0, price_as_of="2026-12-01T18:00:30Z")
+        self.assertEqual(p["last_price"], 100.0)
+        self.assertIn("Sources disagree", p["price_note"])
+        ch, p, s = self.go(None, self.q(80.5, "2026-12-01T18:00:00Z"), price_as_of="2026-12-01T18:00:30Z")
+        self.assertEqual((ch, p["last_price"], p.get("price_note")), ([], 80.0, None))            # seconds older: nothing new, and no warning
+        ch, p, s = self.go(self.q(90.0), self.q(70.0, "2026-12-01T15:30:00Z"))                    # hours apart cannot be compared
+        self.assertEqual((p["last_price"], p["price_source"]), (90.0, "CNBC only"))
+
+    def test_a_possible_split_is_held_but_a_real_crash_is_not(self):
+        ch, p, s = self.go(self.q(40.0, prev=40.4), self.q(40.0))            # half the saved price, but flat against its own last close
+        self.assertEqual((p["last_price"], p["market_value"]), (80.0, 800.0))
+        self.assertIn("split", p["price_note"])
+        ch, p, s = self.go(self.q(40.0, prev=79.0), self.q(40.0))            # the day's own move is just as large: it is real
+        self.assertEqual((p["last_price"], p.get("price_note")), (40.0, None))
+        ch, p, s = self.go(self.q(200.0, prev=80.0), self.q(200.0))
+        self.assertEqual(p["last_price"], 200.0)
+        ch, p, s = self.go(self.q(40.0), self.q(40.0))                       # no last close to compare with: used, and flagged
+        self.assertEqual(p["last_price"], 40.0)
+        self.assertIn("check", p["price_note"])
+
+    def test_one_bad_share_count_does_not_stop_the_others(self):
+        import prices
+        for bad in ("abc", float("nan"), -1, 0, [], True):
+            s = {"cash": 0.0, "positions": [{"ticker": "BAD", "qty": bad, "last_price": 5.0, "market_value": 5.0}, {"ticker": "NEW", "qty": "10", "last_price": 80.0, "market_value": 800.0}]}
+            self.assertEqual(prices.refresh(s, now=self.NOW, get=lambda ts: ({"NEW": self.q(90.0), "BAD": self.q(9.0)}, {})), ["NEW"])
+            self.assertEqual((s["positions"][0]["market_value"], s["positions"][1]["market_value"], s["nav"]), (5.0, 900.0, 905.0))
+
+    def test_a_slow_source_never_holds_up_the_job(self):
+        import prices
+        old, calls = prices.fetch, []
+
+        def down(url):
+            calls.append(url)
+            raise OSError("timed out")
+        try:
+            prices.fetch = down
+            self.assertEqual(prices.sources(["T%d" % n for n in range(30)]), ({}, {}))
+            self.assertLessEqual(len(calls), 4)                              # CNBC once, then Nasdaq stops after three failures
+            calls.clear()
+            prices.fetch = lambda url: calls.append(url) or {"FormattedQuoteResult": {"FormattedQuote": [
+                {"symbol": t, "last": "5", "last_time": "2026-12-01T14:09:04.772-0500", "currencyCode": "USD"} for t in ("AAA", "BBB")]}}
+            got = prices.quotes(["AAA", "BBB"], now=self.NOW)
+            self.assertEqual((sorted(got), len(calls)), (["AAA", "BBB"], 1))  # the change check reads all shares in one request
+        finally:
+            prices.fetch = old
+        with open(os.path.join(HERE, "..", "ops", "engine", "changes.py"), encoding="utf-8") as f:
+            self.assertIn("P.quotes(", f.read())
+        with open(os.path.join(HERE, "..", "ops", "engine", "prices.py"), encoding="utf-8") as f:
+            self.assertNotIn("exthrs", f.read())
+
+    def test_the_nightly_close_clears_an_old_warning(self):
+        import keeper
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-20T21:00:00Z", "price_note": "old", "price_source": "CNBC only"}]}
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertEqual((s["positions"][0].get("price_note"), s["positions"][0]["price_source"]), (None, "Daily close"))
 
     def test_one_quote_for_the_other_jobs_uses_the_same_checks(self):
         import prices
@@ -1131,6 +1199,11 @@ class StalePricesAreReported(unittest.TestCase):
         self.assertFalse(H.judge_data(item, "2026-11-30T21:00:00Z", at(9))["stale"])          # before the US market opens
         self.assertTrue(H.judge_data(item, "2026-12-01T21:00:00Z", at(19))["stale"])          # a time in the future is wrong, not fresh
         self.assertTrue(H.judge_data(item, None, at(19))["stale"])
+        # US market holidays and the afternoon of a half day are quiet
+        self.assertFalse(H.judge_data(item, "2026-12-24T18:00:00Z", at(19, day=25))["stale"])
+        self.assertFalse(H.judge_data(item, "2026-12-24T18:00:00Z", at(20, day=24))["stale"])
+        self.assertTrue(H.judge_data(item, "2026-12-24T14:35:00Z", at(17, day=24))["stale"])
+        self.assertEqual([sum(d.startswith(y) for d in H.CLOSED) for y in ("2027", "2028")], [10, 0])
         self.assertEqual(H.read_date({"as_of": "a", "prices_as_of": "b"}, item), "b")
         self.assertEqual(H.read_date({"as_of": "a"}, {"id": "x"}), "a")
 
@@ -1194,7 +1267,7 @@ class MonthlyMoney(unittest.TestCase):
         self.assertTrue(A.month_plan(c))
         with open(os.path.join(HERE, "..", "mc", "p11.js"), encoding="utf-8") as f:
             js = f.read()
-        self.assertTrue('data-act="deposit"' in js and "already in your cash" in js)
+        self.assertTrue('data-act="deposit"' in js and "already in your cash" in js and "If you just recorded it" in js and "no exchange rate" in js)
 
 
 class PublicRepo(unittest.TestCase):

@@ -115,6 +115,11 @@ def judge_job(job, runs, now):
     return out
 
 
+# US market holidays, and half days that end at 18:00 UTC (the last year listed is 2027; after it a holiday gives one harmless alert)
+CLOSED = ("2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24")
+HALF = ("2026-12-24", "2027-11-26")
+
+
 def read_date(record, item):
     return (record or {}).get(item.get("key") or "as_of")
 
@@ -124,6 +129,10 @@ def judge_data(item, as_of, now):
     out = {"id": item["id"], "name": item["name"], "as_of": iso(t), "limit_h": item["limit_h"], "stale": False, "age_h": None, "note": None}
     hrs = item.get("hours")
     off = hrs and not (now.weekday() < 5 and hrs[0] <= now.hour < hrs[1])
+    today = now.strftime("%Y-%m-%d")
+    if item.get("why") and not off and (today in CLOSED or (today in HALF and now.hour >= 18)):
+        out["note"] = "the US market is closed"
+        return out
     if item.get("why") and not off and (not t or t > now + datetime.timedelta(minutes=5)):
         out["stale"], out["note"] = True, "the time saved with them is missing or in the future; " + item["why"]
         return out
