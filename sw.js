@@ -1,8 +1,8 @@
-// Market Council service worker (v6). This repository holds the app only; the records are private
+// Market Council service worker (v7). This repository holds the app only; the records are private
 // and are read through the GitHub API with the token saved on the device.
 // Network first for everything it handles; the cache is only a fallback, so the app still opens
 // with its last good data when the phone is offline or a data source is down.
-var CACHE = "mc-v6";
+var CACHE = "mc-v7";
 var SHELL = ["./", "./index.html", "./mc/app.css", "./mc/app.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", function (e) {
 e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }));
@@ -20,7 +20,9 @@ if (res && res.ok) { var copy = res.clone(); caches.open(CACHE).then(function (c
 return res;
 }).catch(function () {
 return caches.match(key).then(function (hit) {
-if (hit) return hit;
+if (hit && sameOrigin) return hit;
+// a saved copy of a record is marked, so the status bar never takes it for a fresh one
+if (hit) return hit.blob().then(function (b) { return new Response(b, { status: 200, headers: { "Content-Type": "application/json", "x-mc-cached": "1" } }); });
 return sameOrigin ? caches.match("./index.html") : Response.error();
 });
 });

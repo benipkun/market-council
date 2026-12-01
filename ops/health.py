@@ -29,20 +29,21 @@ JOBS = [
     {"id": "history", "file": "history.yml", "name": "Back-checks", "times": ("23:10",), "grace_h": 6, "covers_from": "21:00"},
     {"id": "listen", "file": "listen.yml", "name": "Phone message pickup", "every_h": 8},
 ]
-# limit_h counts weekday hours only, so a weekend never makes anything stale; "hours" limits when the check applies
+# limit_h counts weekday hours only, so a weekend never makes anything stale; "hours" limits when the check applies;
+# every_h is how often the result normally comes: one more of those after limit_h and the phone says DOWN, not LATE
 DATA = [
-    {"id": "pipeline", "name": "Market pipeline (hourly routine)", "path": "digests/latest.json", "limit_h": 5, "hours": (8, 23)},
+    {"id": "pipeline", "name": "Market pipeline (hourly routine)", "path": "digests/latest.json", "every_h": 3, "limit_h": 5, "hours": (8, 23)},
     # the pipeline's own last research, whatever the change check says: it runs at least once each weekday (1 Dec 2026)
-    {"id": "research", "name": "Pipeline research", "path": "digests/latest.json", "limit_h": 26, "hours": (8, 23)},
-    {"id": "market", "name": "Market change check", "path": "state/changes.json", "limit_h": 30, "hours": (0, 24),
+    {"id": "research", "name": "Pipeline research", "path": "digests/latest.json", "every_h": 24, "limit_h": 26, "hours": (8, 23)},
+    {"id": "market", "name": "Market change check", "path": "state/changes.json", "every_h": 3, "limit_h": 30, "hours": (0, 24),
      "blind": "it could not read enough prices, so it cannot tell whether the market moved"},
-    {"id": "books", "name": "Daily books (routine)", "path": "treasury/snapshot.json", "limit_h": 30},
-    {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "limit_h": 1.75, "hours": (15, 21),
+    {"id": "books", "name": "Daily books (routine)", "path": "treasury/snapshot.json", "every_h": 24, "limit_h": 30},
+    {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "every_h": 1, "limit_h": 1.75, "hours": (15, 21),
      "why": "prices should be at most about an hour old while the US market is open"},
-    {"id": "quant", "name": "Engine results", "path": "state/quant.json", "limit_h": 16},
-    {"id": "desk", "name": "Decision desk", "path": "state/decisions.json", "limit_h": 16},
-    {"id": "screen", "name": "Wide screen results", "path": "state/screen.json", "limit_h": 34},
-    {"id": "backcheck", "name": "Back-check results", "path": "state/backcheck.json", "limit_h": 34},
+    {"id": "quant", "name": "Engine results", "path": "state/quant.json", "every_h": 8, "limit_h": 16},
+    {"id": "desk", "name": "Decision desk", "path": "state/decisions.json", "every_h": 8, "limit_h": 16},
+    {"id": "screen", "name": "Wide screen results", "path": "state/screen.json", "every_h": 24, "limit_h": 34},
+    {"id": "backcheck", "name": "Back-check results", "path": "state/backcheck.json", "every_h": 24, "limit_h": 34},
 ]
 LOGS = ("engine", "research", "decide", "brief", "screen", "history")
 REMIND_H = 24
@@ -124,6 +125,20 @@ CLOSED = ("2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", 
 HALF = ("2026-12-24", "2027-11-26")
 
 
+# when the pipeline routine starts, UTC on weekdays; it is set on claude.ai, so change both together (read there 1 Dec 2026)
+PIPELINE_TIMES = ("06:09", "07:09", "09:09", "11:09", "13:09", "14:09", "16:09", "18:09", "20:09", "21:09", "23:09")
+
+
+def phone_rules():
+    """What the app needs to work out the status and the age of the data on the phone itself (mc/p28.js), so a screen left
+    open, or a stopped health check, can never keep saying RUNNING. "tickets" is the data a buy, sell or swap depends on:
+    the engine's own list (actions.STALE_FEEDS) and the share prices."""
+    runs = dict((j["name"], list(j["times"])) for j in JOBS if j.get("times"))
+    runs["Market pipeline"] = list(PIPELINE_TIMES)
+    return {"closed": list(CLOSED), "half": list(HALF), "check_min": 30, "runs": runs,
+            "tickets": ["desk", "screen", "quant", "books", "prices"]}
+
+
 def read_date(record, item):
     return (record or {}).get(item.get("key") or "as_of")
 
@@ -154,7 +169,8 @@ def read_dates(records):
 
 def judge_data(item, as_of, now):
     t = ts(as_of)
-    out = {"id": item["id"], "name": item["name"], "as_of": iso(t), "limit_h": item["limit_h"], "stale": False, "age_h": None, "note": None}
+    out = {"id": item["id"], "name": item["name"], "as_of": iso(t), "limit_h": item["limit_h"], "stale": False, "age_h": None, "note": None,
+           "every_h": item["every_h"], "hours": list(item["hours"]) if item.get("hours") else None, "market": bool(item.get("why"))}
     hrs = item.get("hours")
     off = hrs and not (now.weekday() < 5 and hrs[0] <= now.hour < hrs[1])
     today = now.strftime("%Y-%m-%d")
@@ -310,6 +326,7 @@ def main():
             logs[name] = False
     price = (rj("state/decisions.json", {}) or {}).get("price_check")
     out, send, over = assess(runs_by, dates, logs, price, old, now, research=rj("research/cards/index.json", None))
+    out["rules"] = phone_rules()
     # the records token has an expiry date; when it lapses every job stops, so warn ten days ahead
     exp = (os.environ.get("TOKEN_EXPIRES") or "").strip()
     if exp:
@@ -337,7 +354,7 @@ def main():
         if k in set(p["key"] for p in out["problems"]) and k not in out["alerts"]:
             out["alerts"][k] = v
     last = ts(old.get("as_of"))
-    if same(old, out) and last and (now - last).total_seconds() < 3 * 3600:
+    if same(old, out) and last and (now - last).total_seconds() < 15 * 60:
         print("health: no change since", old.get("as_of"), "-", len(out["problems"]), "problems")
         return 0
     os.makedirs(os.path.join(ROOT, "state"), exist_ok=True)

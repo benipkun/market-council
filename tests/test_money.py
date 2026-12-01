@@ -1861,6 +1861,47 @@ class AnOutageIsNeverHidden(unittest.TestCase):
             self.assertIn('"wanted": wanted', f.read())
 
 
+class PhoneStatusRules(unittest.TestCase):
+    # the status bar works on the phone, so health.json must carry the limits the phone needs (Live Watch Part 0, step 6)
+    def read(self, *p):
+        with open(os.path.join(HERE, "..", *p), encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_result_carries_its_own_rule(self):
+        import health as H
+        now = datetime.datetime(2026, 12, 2, 15, 0, tzinfo=datetime.timezone.utc)
+        for item in H.DATA:
+            for as_of in ("2026-12-02T14:50:00Z", None):
+                d = H.judge_data(item, as_of, now)
+                self.assertGreater(d["every_h"], 0, item["id"])
+                self.assertEqual(d["hours"], list(item["hours"]) if item.get("hours") else None)
+                self.assertEqual(d["market"], bool(item.get("why")))
+        self.assertTrue(any(i["id"] == "prices" and i.get("why") for i in H.DATA))
+
+    def test_the_report_carries_the_holidays_the_next_runs_and_the_tickets_data(self):
+        import actions as A
+        import health as H
+        r = H.phone_rules()
+        self.assertEqual(r["closed"], list(H.CLOSED))
+        self.assertEqual(r["half"], list(H.HALF))
+        self.assertEqual(r["check_min"], 30)
+        self.assertEqual(sorted(r["tickets"]), sorted(set(A.STALE_FEEDS) | {"prices"}))
+        self.assertIn("06:40", r["runs"]["Calculation engine"])
+        self.assertIn("23:09", r["runs"]["Market pipeline"])
+        self.assertRegex(self.read("ops", "health.py"), r'out\["rules"\] = phone_rules[(][)]')
+
+    def test_each_half_hour_check_saves_its_time_even_when_nothing_changed(self):
+        # the phone calls the status unknown or late when the time is old, so an unchanged result must not skip the save
+        self.assertNotIn("3 * 3600", self.read("ops", "health.py"))
+
+    def test_a_saved_copy_never_counts_as_a_fresh_read(self):
+        self.assertIn('"x-mc-cached"', self.read("sw.js"))
+        self.assertIn('r.headers.get("x-mc-cached")', self.read("index.html"))
+        self.assertIn("p28.js", self.read("mc", "modules.json"))
+        self.assertIn("M.paused", self.read("mc", "p11.js"))
+        self.assertIn("M.paused", self.read("mc", "p3.js"))
+
+
 class ChangeCheckIsNeverBlind(unittest.TestCase):
     # from 23 Nov to 1 Dec 2026 no price could be read, and "could not check" was saved as "nothing changed", so the pipeline skipped
     def test_no_readable_price_counts_as_a_change(self):
