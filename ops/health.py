@@ -33,6 +33,8 @@ JOBS = [
 DATA = [
     {"id": "pipeline", "name": "Market pipeline (hourly routine)", "path": "digests/latest.json", "limit_h": 5, "hours": (8, 23)},
     {"id": "books", "name": "Daily books (routine)", "path": "treasury/snapshot.json", "limit_h": 30},
+    {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "limit_h": 1.5, "hours": (15, 21),
+     "why": "prices should update about every 15 minutes while the US market is open (not on US market holidays)"},
     {"id": "quant", "name": "Engine results", "path": "state/quant.json", "limit_h": 16},
     {"id": "desk", "name": "Decision desk", "path": "state/decisions.json", "limit_h": 16},
     {"id": "screen", "name": "Wide screen results", "path": "state/screen.json", "limit_h": 34},
@@ -113,17 +115,28 @@ def judge_job(job, runs, now):
     return out
 
 
+def read_date(record, item):
+    return (record or {}).get(item.get("key") or "as_of")
+
+
 def judge_data(item, as_of, now):
     t = ts(as_of)
     out = {"id": item["id"], "name": item["name"], "as_of": iso(t), "limit_h": item["limit_h"], "stale": False, "age_h": None, "note": None}
+    hrs = item.get("hours")
+    off = hrs and not (now.weekday() < 5 and hrs[0] <= now.hour < hrs[1])
+    if item.get("why") and not off and (not t or t > now + datetime.timedelta(minutes=5)):
+        out["stale"], out["note"] = True, "the time saved with them is missing or in the future; " + item["why"]
+        return out
     if not t:
         out["note"] = "no date found in the file"
         return out
     age = weekday_hours(t, now)
     out["age_h"] = round(age, 1)
-    hrs = item.get("hours")
-    if hrs and not (now.weekday() < 5 and hrs[0] <= now.hour < hrs[1]):
+    if off:
         out["note"] = "only checked on weekdays between %02d:00 and %02d:00 UTC" % hrs
+        return out
+    if item.get("why") and age > item["limit_h"]:
+        out["stale"], out["note"] = True, "%.1f hours old; %s" % (age, item["why"])
         return out
     if age > item["limit_h"]:
         out["stale"] = True
@@ -247,7 +260,7 @@ def main():
         # without the run list a job would wrongly look late, so nothing is judged or sent this time
         print("health: skipped,", api_note)
         return 0
-    dates = dict((d["id"], (rj(d["path"], {}) or {}).get("as_of")) for d in DATA)
+    dates = dict((d["id"], read_date(rj(d["path"], {}), d)) for d in DATA)
     # the pipeline skips its cycle when the engine saw no change (cost rule, 10 Nov 2026): a fresh "nothing changed"
     # from state/changes.json counts as the pipeline being up to date
     ch = rj("state/changes.json", {}) or {}

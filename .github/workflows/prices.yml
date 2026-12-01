@@ -1,0 +1,50 @@
+# Live prices (1 Dec 2026): one price for every holding from CNBC and Nasdaq, checked against each other, about every
+# 15 minutes while the US market is open. The clock starts it; the schedule below is only a backstop. It changes prices
+# and values only, always starts from the newest records, and this public log shows counts only.
+name: Prices
+on:
+  schedule:
+    - cron: "10,40 14-20 * * 1-5"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ops/engine/prices.py", ".github/workflows/prices.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: prices
+  cancel-in-progress: false
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Fetch the private records
+        uses: actions/checkout@v4
+        with:
+          repository: benipkun/market-council-state
+          token: ${{ secrets.MC_TOKEN }}
+          ref: main
+      - name: Fetch this repository's code
+        uses: actions/checkout@v4
+        with:
+          path: _code
+      - name: Refresh prices
+        run: |
+          cp _code/ops/engine/prices.py /tmp/prices.py
+          exec 3>&1 >/tmp/prices_git.txt 2>&1
+          git config user.name "Market Council Engine"
+          git config user.email "engine@market-council.local"
+          ok=no
+          for i in 1 2 3 4; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            if ! MC_ROOT=. python3 /tmp/prices.py > /tmp/prices.txt 2>&1; then echo "prices: FAILED" > /tmp/prices.txt; break; fi
+            git add -A treasury/snapshot.json
+            if git diff --cached --quiet; then ok=yes; break; fi
+            git commit -q -m "Prices $(date -u +%Y-%m-%dT%H:%MZ)"
+            if git push -q origin HEAD:main; then ok=yes; break; fi
+            sleep 6
+          done
+          exec >&3 2>&1
+          cat /tmp/prices.txt
+          [ "$ok" = yes ]

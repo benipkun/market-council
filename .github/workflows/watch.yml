@@ -73,7 +73,7 @@ jobs:
           fi
           if [ -s /tmp/failed ]; then exit 1; fi
       - name: Refresh prices
-        # one price for every holding (Cboe delayed quotes) every half hour while the US market is open, or at once on a
+        # a backstop for the prices job (CNBC and Nasdaq): every half hour while the US market is open, or at once on a
         # request from the app; it always starts from the newest records, so it never overwrites a trade just applied
         run: |
           cp _code/ops/engine/prices.py /tmp/prices.py

@@ -1,7 +1,8 @@
 # The clock (17 Nov 2026). GitHub starts scheduled jobs late or not at all when it is busy: on 17 Nov the half-hourly
 # health and changes check ran 4 times in 12 hours and the 13:40 engine run never started, so the pipeline's cost gate
 # read a stale "nothing changed" and skipped a -1% market day for 10 hours. This job does not wait for the schedule: it
-# stays awake for five and a half hours, starts the health check every 30 minutes and the engine at 06:40, 13:40 and
+# stays awake for five and a half hours, starts the health check every 30 minutes, the prices every 15 minutes while
+# the US market is open, and the engine at 06:40, 13:40 and
 # 21:40 UTC on weekdays (skipping any that already started on their own), then starts the next clock before it ends.
 # The schedule below is only a backstop that restarts the chain if it ever breaks. Public repository: no cost.
 name: Clock
@@ -37,6 +38,10 @@ jobs:
           while [ "$(date +%s)" -lt "$end" ]; do
             if [ "$(started watch.yml)" -ge 28 ]; then
               gh workflow run watch.yml -R "$R" && echo "$(date -u +%H:%M) health and changes check started"
+            fi
+            # live prices every 15 minutes while the US market is open (1 Dec 2026: they moved only once a day)
+            HP=$((10#$(date -u +%H%M))); if [ "$(date -u +%u)" -le 5 ] && [ $HP -ge 1330 ] && [ $HP -le 2120 ] && [ "$(started prices.yml)" -ge 15 ]; then
+              gh workflow run prices.yml -R "$R" && echo "$(date -u +%H:%M) prices started"
             fi
             # phone messages: GitHub skipped the five-minute schedule for hours on 23 Nov 2026
             if [ "$(started listen.yml)" -ge 10 ]; then
