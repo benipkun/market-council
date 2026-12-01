@@ -60,7 +60,7 @@ def check(now=None, quote=None):
         if r.get("ticker") in held | watch and since[:10] <= d <= now.strftime("%Y-%m-%d"):
             reasons.append("%s reported results on %s" % (r["ticker"], d))
     return {"as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "since": since or None, "changed": bool(reasons), "reasons": reasons,
-            "moves": moves, "checked": checked, "rule": "A held share moving 2% or more, a watched share 3% or more, against its price in the last digest, or an earnings call since then. The pipeline also runs once every weekday whatever happens."}
+            "moves": moves, "checked": checked, "wanted": wanted, "rule": "A held share moving 2% or more, a watched share 3% or more, against its price in the last digest, or an earnings call since then. The pipeline also runs once every weekday whatever happens."}
 
 
 def main():

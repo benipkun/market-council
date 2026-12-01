@@ -32,6 +32,10 @@ JOBS = [
 # limit_h counts weekday hours only, so a weekend never makes anything stale; "hours" limits when the check applies
 DATA = [
     {"id": "pipeline", "name": "Market pipeline (hourly routine)", "path": "digests/latest.json", "limit_h": 5, "hours": (8, 23)},
+    # the pipeline's own last research, whatever the change check says: it runs at least once each weekday (1 Dec 2026)
+    {"id": "research", "name": "Pipeline research", "path": "digests/latest.json", "limit_h": 26, "hours": (8, 23)},
+    {"id": "market", "name": "Market change check", "path": "state/changes.json", "limit_h": 30, "hours": (0, 24),
+     "blind": "it could not read enough prices, so it cannot tell whether the market moved"},
     {"id": "books", "name": "Daily books (routine)", "path": "treasury/snapshot.json", "limit_h": 30},
     {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "limit_h": 1.75, "hours": (15, 21),
      "why": "prices should be at most about an hour old while the US market is open"},
@@ -124,6 +128,30 @@ def read_date(record, item):
     return (record or {}).get(item.get("key") or "as_of")
 
 
+def can_see(ch):
+    """Did the change check read at least half of the prices it wanted? An unreadable or damaged result never counts."""
+    read = ch.get("checked") if isinstance(ch, dict) else None
+    if not isinstance(read, list) or not read:
+        return False
+    wanted = ch.get("wanted")
+    return not isinstance(wanted, int) or len(read) * 2 >= wanted
+
+
+def read_dates(records):
+    """The time each result is judged by. "Nothing changed" lets the pipeline skip a cycle (cost rule, 10 Nov 2026), but only
+    when the check could see the market: from 20 Nov to 1 Dec 2026 a blind one hid an outage."""
+    def get(path):
+        x = records.get(path)
+        return x if isinstance(x, dict) else {}
+    dates = dict((d["id"], read_date(get(d["path"]), d)) for d in DATA)
+    ch = get("state/changes.json")
+    if not can_see(ch):
+        dates["market"] = None
+    elif ch.get("as_of") and ch.get("changed") is False and str(ch["as_of"]) > str(dates.get("pipeline") or ""):
+        dates["pipeline"] = ch["as_of"]
+    return dates
+
+
 def judge_data(item, as_of, now):
     t = ts(as_of)
     out = {"id": item["id"], "name": item["name"], "as_of": iso(t), "limit_h": item["limit_h"], "stale": False, "age_h": None, "note": None}
@@ -135,6 +163,9 @@ def judge_data(item, as_of, now):
         return out
     if item.get("why") and not off and (not t or t > now + datetime.timedelta(minutes=5)):
         out["stale"], out["note"] = True, "the time saved with them is missing or in the future; " + item["why"]
+        return out
+    if not t and item.get("blind") and not off:
+        out["stale"], out["note"] = True, item["blind"]
         return out
     if not t:
         out["note"] = "no date found in the file"
@@ -269,12 +300,7 @@ def main():
         # without the run list a job would wrongly look late, so nothing is judged or sent this time
         print("health: skipped,", api_note)
         return 0
-    dates = dict((d["id"], read_date(rj(d["path"], {}), d)) for d in DATA)
-    # the pipeline skips its cycle when the engine saw no change (cost rule, 10 Nov 2026): a fresh "nothing changed"
-    # from state/changes.json counts as the pipeline being up to date
-    ch = rj("state/changes.json", {}) or {}
-    if ch.get("as_of") and not ch.get("changed") and str(ch["as_of"]) > str(dates.get("pipeline") or ""):
-        dates["pipeline"] = ch["as_of"]
+    dates = read_dates(dict((d["path"], rj(d["path"], {})) for d in DATA))
     logs = {}
     for name in LOGS:
         try:
