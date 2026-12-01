@@ -1171,6 +1171,17 @@ class LivePrices(unittest.TestCase):
             self.assertEqual(s["positions"][0]["last_price"], want, h)
         self.assertIn("one source", s["positions"][0]["price_note"])
 
+    def test_a_changing_reason_never_restarts_the_clock(self):
+        for first in (0, 1):
+            s, n, used = self.book(), self.q(40.0), None
+            for k in range(20):                      # every 15 minutes: both sources ("split"), then Nasdaq alone ("one"), in turn
+                self.step(s, k * 0.25, self.q(40.0, prev=40.2) if k % 2 == first else None, n)
+                if used is None and s["positions"][0]["last_price"] == 40.0:
+                    used = k * 0.25
+            self.assertIsNotNone(used)
+            self.assertLessEqual(used, 1.5)
+            self.assertIn("check", s["positions"][0]["price_note"])
+
     def test_a_hold_starts_again_after_a_normal_price(self):
         s = self.book()
         self.step(s, 0, self.q(50.0), None)

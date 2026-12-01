@@ -224,7 +224,7 @@ def refresh(snap, now=None, get=None):
             px, source, note = None, None, (None if saved - at <= datetime.timedelta(seconds=90) else NONE)
         elif px:
             held_since = p.get("price_held") if isinstance(p.get("price_held"), dict) else {}
-            began = when(held_since.get("since")) if held_since.get("why") == x.get("hold") else None
+            began = when(held_since.get("since"))          # the first hold counts, whatever its reason: a new reason never restarts the clock
             began = began if began and began <= now else now
             if x.get("hold") and now - began < HOLD[x["hold"]]:
                 p["price_held"] = {"why": x["hold"], "since": iso(began)}
