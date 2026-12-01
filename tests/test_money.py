@@ -1135,6 +1135,63 @@ class LivePrices(unittest.TestCase):
         self.assertEqual(p["last_price"], 40.0)
         self.assertIn("check", p["price_note"])
 
+    def test_a_real_fall_is_never_hidden(self):
+        # a week without prices: the share is 40% lower, and only a little of that came today
+        ch, p, s = self.go(self.q(48.0, prev=50.5), self.q(48.0), price_as_of="2026-11-24T18:00:00Z")
+        self.assertEqual((p["last_price"], p["market_value"]), (48.0, 480.0))
+        self.assertIn("check", p["price_note"])
+
+    def step(self, s, hours, cnbc, nasdaq):
+        import prices
+        now = self.NOW + datetime.timedelta(hours=hours)
+        at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return prices.refresh(s, now=now, get=lambda ts: ({"NEW": dict(cnbc, at=at)} if cnbc else {}, {"NEW": dict(nasdaq, at=at)} if nasdaq else {}))
+
+    def book(self):
+        return {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-12-01T18:00:00Z"}]}
+
+    def test_every_hold_ends_by_itself_and_the_warning_stays(self):
+        s = self.book()
+        half = self.q(40.0, prev=40.2)
+        self.step(s, 0, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)                  # looks like a 2-for-1 split
+        self.step(s, 23, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)
+        self.step(s, 24.5, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 40.0)                  # held for a day at most
+        self.step(s, 25, half, half)
+        self.assertIn("share count", s["positions"][0]["price_note"])            # the warning does not vanish at the next update
+        self.step(s, 24.5 + 24 * 6, self.q(41.0, prev=40.0), self.q(41.0))
+        self.assertIsNone(s["positions"][0].get("price_note"))
+
+    def test_one_source_is_believed_after_an_hour(self):
+        s = self.book()
+        for h, want in ((0, 80.0), (0.75, 80.0), (1.1, 50.0)):
+            self.step(s, h, self.q(50.0, prev=51.0), None)
+            self.assertEqual(s["positions"][0]["last_price"], want, h)
+        self.assertIn("one source", s["positions"][0]["price_note"])
+
+    def test_a_hold_starts_again_after_a_normal_price(self):
+        s = self.book()
+        self.step(s, 0, self.q(50.0), None)
+        self.step(s, 0.5, self.q(80.0), self.q(80.0))
+        self.assertNotIn("price_held", s["positions"][0])
+        self.step(s, 1.2, self.q(50.0), None)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)
+
+    def test_a_held_price_raises_the_stale_alert(self):
+        import health as H
+        s = self.book()
+        self.step(s, 0, self.q(90.0), self.q(95.0))
+        self.assertEqual(s["prices_as_of"], "2026-12-01T18:00:00Z")              # the held share's own time, not the time of the run
+        item = [d for d in H.DATA if d["id"] == "prices"][0]
+        self.assertTrue(H.judge_data(item, s["prices_as_of"], datetime.datetime(2026, 12, 1, 20, 0, tzinfo=datetime.timezone.utc))["stale"])
+
+    def test_after_hours_on_a_half_day_is_refused(self):
+        now = datetime.datetime(2026, 12, 24, 20, 0, tzinfo=datetime.timezone.utc)
+        for at, want in (("2026-12-24T18:00:00Z", 90.0), ("2026-12-24T19:00:00Z", 80.0)):
+            self.assertEqual(self.go(self.q(90.0, at), self.q(90.0, at), now=now, price_as_of="2026-12-23T21:00:00Z")[1]["last_price"], want)
+
     def test_one_bad_share_count_does_not_stop_the_others(self):
         import prices
         for bad in ("abc", float("nan"), -1, 0, [], True):

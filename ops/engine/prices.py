@@ -4,8 +4,9 @@
 looked newer than every later price that day. Now:
   - each price carries the time of its own trade, and a stamp in the future never blocks a newer price;
   - only regular-hours prices (9:30 to 16:00 in New York, plus two minutes for the closing trade) in US dollars are used;
-  - the two sources are compared: more than 2% apart changes nothing and is shown, and so does a one-source move of 25% or more;
-  - a move of 25% or more that the share's own day does not show may be a split, so it is held and shown;
+  - the two sources are compared: more than 2% apart changes nothing and is shown (and the health check alerts on old prices);
+  - a hold can never hide a real fall, because it ends by itself: a one-source move of 25% or more is held for an hour, and a
+    price that looks like a share split for a day; then the new price is used, with a warning that stays for three days;
   - when no fresh price can be read, the old one keeps its own time and says so.
 The prices job runs this every 15 minutes while the US market is open, and the health job at once when the app's "Refresh
 prices" button leaves a request in requests/. Only prices and values change: share counts, cost and cash are never touched.
@@ -26,6 +27,10 @@ UTC = datetime.timezone.utc
 APART, JUMP, MAX_AGE_DAYS = 0.02, 0.25, 5
 TOGETHER = datetime.timedelta(minutes=20)          # quotes further apart in time are not the same moment, so they are not compared
 NONE = "No fresh price from CNBC or Nasdaq."
+HOLD = {"one": datetime.timedelta(hours=1), "split": datetime.timedelta(days=1)}
+WARN_FOR = datetime.timedelta(days=3)
+SPLITS = (2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50, 1.5)          # new shares for one old share; also the other way round
+HALF_DAYS = ("2026-12-24", "2027-11-26")                      # the US market closes at 13:00 in New York
 
 
 def iso(t):
@@ -85,7 +90,8 @@ def new_york(t):
 def regular(t):
     """Was this trade made in regular hours? (Weekday, 9:30 to 16:02 in New York; the clocks never change in those hours.)"""
     ny = t.replace(tzinfo=None) - datetime.timedelta(hours=offset(t.replace(tzinfo=None)))
-    return ny.weekday() < 5 and datetime.time(9, 30) <= ny.time() <= datetime.time(16, 2)
+    end = datetime.time(13, 2) if ny.strftime("%Y-%m-%d") in HALF_DAYS else datetime.time(16, 2)
+    return ny.weekday() < 5 and datetime.time(9, 30) <= ny.time() <= end
 
 
 def read_nasdaq(d):
@@ -137,29 +143,38 @@ def usable(q, now):
     return {"px": float(q["px"]), "at": t, "prev": number(q.get("prev"))}
 
 
+def like_a_split(a, old):
+    """Does the share's own last close (adjusted after a split) differ from our saved price by a split's ratio, while the day
+    itself is calm? A real fall seldom lands on such a ratio, and the hold ends by itself when one does."""
+    if not a.get("prev") or abs(a["px"] / a["prev"] - 1) >= JUMP / 2:
+        return False
+    r = max(old / a["prev"], a["prev"] / old)
+    return any(abs(r / n - 1) <= 0.04 for n in SPLITS)
+
+
 def choose(a, b, old=None):
-    """The price to use from CNBC (a) and Nasdaq (b): (price, trade time, source, note). No price comes with the reason."""
+    """What to do with CNBC (a) and Nasdaq (b): {"px", "at", "source", "note", "hold", "warn"}. No px: nothing can be used, and
+    note says why. hold ("one" or "split"): use px only when that hold has run out. warn: a warning to keep for three days."""
     if a and b and abs(a["at"] - b["at"]) > TOGETHER:
         a, b = (a, None) if a["at"] > b["at"] else (None, b)
-    if a and b:
-        if abs(a["px"] / b["px"] - 1) > APART:
-            return None, None, None, "Sources disagree (CNBC $%.2f, Nasdaq $%.2f), so the older price is kept." % (a["px"], b["px"])
-        note = None
-        if old and abs(a["px"] / old - 1) >= JUMP:
-            if not a.get("prev"):
-                note = "This price moved 25% or more and could not be compared with the last close: check it, and the share count, in your broker."
-            elif abs(a["px"] / a["prev"] - 1) < abs(a["px"] / old - 1) / 2:
-                # after a split the last close is adjusted too, so the share looks almost flat on the day
-                return None, None, None, ("The price is $%.2f against $%.2f saved, but its own day does not show that move. It may be a share split: check the "
-                                          "share count in your broker. The older price is kept." % (a["px"], old))
-        return a["px"], a["at"], "CNBC, checked with Nasdaq", note
     one = a or b
     if not one:
-        return None, None, None, NONE
-    name = "CNBC" if a else "Nasdaq"
-    if old and abs(one["px"] / old - 1) >= JUMP:
-        return None, None, None, "Only %s could be read, and its price ($%.2f) is 25%% or more away, so the older price is kept." % (name, one["px"])
-    return one["px"], one["at"], name + " only", None
+        return {"note": NONE}
+    if a and b and abs(a["px"] / b["px"] - 1) > APART:
+        return {"note": "Sources disagree (CNBC $%.2f, Nasdaq $%.2f), so the older price is kept." % (a["px"], b["px"])}
+    out = {"px": one["px"], "at": one["at"], "source": "CNBC, checked with Nasdaq" if a and b else "%s only" % ("CNBC" if a else "Nasdaq")}
+    if not old or abs(one["px"] / old - 1) < JUMP:
+        return out
+    moved = "$%.2f against $%.2f saved before" % (one["px"], old)
+    if like_a_split(one, old):
+        return dict(out, hold="split", note="The price is %s. It may be a share split: check the share count in your broker. The older price is kept for a day at most." % moved,
+                    warn="The price moved from $%.2f to $%.2f. It may be a share split: check the share count in your broker before you act on this share." % (old, one["px"]))
+    if not (a and b):
+        return dict(out, hold="one", note="Only one source (%s) could be read, and its price is %s. The older price is kept for an hour at most." % ("CNBC" if a else "Nasdaq", moved),
+                    warn="A large move (%s) came from one source only: check the price in your broker before you act on this share." % moved)
+    if a.get("prev") and abs(a["px"] / a["prev"] - 1) >= abs(a["px"] / old - 1) / 2:
+        return out                                            # the day's own move explains it, and both sources agree
+    return dict(out, warn="The price is %s, and today's move does not explain all of it: check the price and the share count in your broker." % moved)
 
 
 def quote(t, now=None):
@@ -167,8 +182,8 @@ def quote(t, now=None):
     now = now or datetime.datetime.now(UTC)
     try:
         c, n = sources([t])
-        px, at, _, _ = choose(usable(c.get(t), now), usable(n.get(t), now))
-        return (px, iso(at)) if px else (None, None)
+        x = choose(usable(c.get(t), now), usable(n.get(t), now))
+        return (x["px"], iso(x["at"])) if x.get("px") else (None, None)
     except Exception:
         return None, None
 
@@ -203,11 +218,29 @@ def refresh(snap, now=None, get=None):
         saved = when(p.get("price_as_of"))
         saved = saved if saved and saved <= now else None          # a stamp in the future is wrong, so it blocks nothing
         # the two are compared first and only then set against the saved time, so a few seconds never switch the comparison off
-        px, at, source, note = choose(usable(cnbc.get(t), now), usable(nasdaq.get(t), now), number(p.get("last_price")))
+        x = choose(usable(cnbc.get(t), now), usable(nasdaq.get(t), now), number(p.get("last_price")))
+        px, at, source, note = x.get("px"), x.get("at"), x.get("source"), x.get("note")
         if px and saved and at < saved:
             px, source, note = None, None, (None if saved - at <= datetime.timedelta(seconds=90) else NONE)
+        elif px:
+            held_since = p.get("price_held") if isinstance(p.get("price_held"), dict) else {}
+            began = when(held_since.get("since")) if held_since.get("why") == x.get("hold") else None
+            began = began if began and began <= now else now
+            if x.get("hold") and now - began < HOLD[x["hold"]]:
+                p["price_held"] = {"why": x["hold"], "since": iso(began)}
+                px, source = None, None
+            else:
+                p.pop("price_held", None)
+                note = None
+                if x.get("warn"):
+                    p["price_warning"] = {"text": x["warn"], "until": iso(now + WARN_FOR)}
         if px:
             p.update(last_price=round(px, 4), price_as_of=iso(at), price_source=source)
+        kept = p.get("price_warning") if isinstance(p.get("price_warning"), dict) else {}
+        if kept and (when(kept.get("until")) or now) > now:
+            note = note or kept.get("text")
+        else:
+            p.pop("price_warning", None)
         if note:
             p["price_note"] = note
         else:
@@ -251,7 +284,7 @@ def run(force=False):
         os.remove(r)
     # counts only: this is printed in a public log
     notes = sum(1 for x in snap.get("positions") or [] if x.get("price_note"))
-    print("prices: %d updated, %d without a usable fresh price%s" % (len(changed), notes, " (on request)" if reqs else ""))
+    print("prices: %d updated, %d with a price warning%s" % (len(changed), notes, " (on request)" if reqs else ""))
     return changed
 
 
