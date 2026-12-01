@@ -81,6 +81,17 @@ def share_kind(text):
     return "stock" if t.startswith(("common stock", "common share", "ordinary share", "class")) else None
 
 
+def official_close(t, status):
+    """After the close CNBC still gives the official closing price, but with a whole-minute time of 16:10 or 16:15 (1 Dec 2026:
+    the prices agreed with Nasdaq's closes). That price gets the real closing time. A trade with seconds, a later time, or
+    an open market is left as it is, so real after-hours prices are still refused."""
+    ny = t.replace(tzinfo=None) - datetime.timedelta(hours=offset(t.replace(tzinfo=None)))
+    close = ny.replace(hour=13 if ny.strftime("%Y-%m-%d") in HALF_DAYS else 16, minute=0, second=0, microsecond=0)
+    if status in ("POST_MKT", "PRE_MKT", "CLOSED") and not ny.second and not ny.microsecond and close < ny <= close + datetime.timedelta(minutes=15):
+        return new_york(close)
+    return t
+
+
 def read_cnbc(d):
     out = {}
     q = ((d.get("FormattedQuoteResult") or {}).get("FormattedQuote") or []) if isinstance(d, dict) else []
@@ -90,6 +101,7 @@ def read_cnbc(d):
         # "-0500" needs its colon for older Python versions
         t = when(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", str(x.get("last_time") or "")))
         px = number(x.get("last"))
+        t = official_close(t, x.get("curmktstatus")) if t else t
         if x.get("symbol") and px and t:
             out[x["symbol"]] = {"px": px, "at": iso(t), "ccy": x.get("currencyCode"), "prev": number(x.get("previous_day_closing")),
                                 "kind": share_kind(x.get("subType"))}
@@ -132,9 +144,10 @@ def read_nasdaq(d):
             "kind": share_kind(x.get("stockType"))}
 
 
-def sources(tickers, missing_only=False):
+def sources(tickers, missing_only=False, now=None):
     """(CNBC, Nasdaq) quotes by ticker. CNBC answers for all shares in one request; Nasdaq needs one for each, so it stops
-    after three failures in a row, and missing_only asks it just for the shares CNBC did not have."""
+    after three failures in a row, and missing_only asks it just for the shares CNBC did not have (or,
+    with now, had no usable price for)."""
     cnbc, nasdaq, failed = {}, {}, 0
     try:
         cnbc = read_cnbc(fetch("https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=%s&requestMethod=itv&noform=1&partnerId=2&fund=1&output=json"
@@ -144,7 +157,7 @@ def sources(tickers, missing_only=False):
     for t in tickers:
         if failed >= 3:
             break
-        if missing_only and t in cnbc:
+        if missing_only and (usable(cnbc.get(t), now) if now else t in cnbc):
             continue
         try:
             x = read_nasdaq(fetch("https://api.nasdaq.com/api/quote/%s/info?assetclass=stocks" % t))
@@ -213,7 +226,7 @@ def quote(t, now=None):
 def quotes(tickers, now=None):
     """{ticker: (price, trade time)} for many shares, for checks that only need to notice a move."""
     now = now or datetime.datetime.now(UTC)
-    c, n = sources(sorted(tickers), missing_only=True)
+    c, n = sources(sorted(tickers), missing_only=True, now=now)
     out = {}
     for t in tickers:
         q = usable(c.get(t), now) or usable(n.get(t), now)
