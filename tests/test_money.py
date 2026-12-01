@@ -1764,6 +1764,54 @@ class StalePricesAreReported(unittest.TestCase):
         self.assertEqual(H.read_date({"as_of": "a"}, {"id": "x"}), "a")
 
 
+class ClosingPricesCanBeRead(unittest.TestCase):
+    # 1 Dec 2026, 21:17 UTC: CNBC gives the official close a time of 16:10 or 16:15, so 6 of 10 prices were refused after the
+    # close, and each "cannot be ruled out" would have started a full Claude run overnight for nothing
+    def cnbc(self, when, status):
+        import prices
+        return prices.read_cnbc({"FormattedQuoteResult": {"FormattedQuote": [
+            {"symbol": "NEW", "last": "65.96", "last_time": when, "curmktstatus": status, "currencyCode": "USD", "subType": "Common Stock"}]}})["NEW"]
+
+    def test_the_close_gets_its_real_time_and_is_usable(self):
+        import prices
+        night = datetime.datetime(2026, 12, 2, 4, 0, tzinfo=datetime.timezone.utc)
+        for when in ("2026-12-01T16:10:00.000-0500", "2026-12-01T16:15:00.000-0500"):
+            for status in ("POST_MKT", "PRE_MKT", "CLOSED"):
+                q = self.cnbc(when, status)
+                self.assertEqual((q["px"], q["at"]), (65.96, "2026-12-01T21:00:00Z"))
+                self.assertTrue(prices.usable(q, night))
+        self.assertEqual(self.cnbc("2026-07-01T16:10:00.000-0400", "POST_MKT")["at"], "2026-07-01T20:00:00Z")
+        self.assertEqual(self.cnbc("2026-12-24T13:10:00.000-0500", "POST_MKT")["at"], "2026-12-24T18:00:00Z")
+
+    def test_real_after_hours_and_open_market_times_are_left_alone(self):
+        import prices
+        for when, status in (("2026-12-01T16:10:00.000-0500", "REG_MKT"), ("2026-12-01T16:10:00.000-0500", None), ("2026-12-01T16:37:00.000-0500", "POST_MKT"),
+                             ("2026-12-01T16:10:07.262-0500", "POST_MKT"), ("2026-12-02T08:10:00.000-0500", "PRE_MKT"), ("2026-12-24T16:10:00.000-0500", "POST_MKT")):
+            self.assertFalse(prices.usable(self.cnbc(when, status), datetime.datetime(2026, 12, 26, 4, 0, tzinfo=datetime.timezone.utc)) if "12-24" in when
+                             else prices.usable(self.cnbc(when, status), datetime.datetime(2026, 12, 2, 14, 0, tzinfo=datetime.timezone.utc)), (when, status))
+        self.assertEqual(self.cnbc("2026-12-01T14:09:04.772-0500", "REG_MKT")["at"], "2026-12-01T19:09:04Z")
+
+    def test_nasdaq_is_asked_when_cnbc_cannot_be_used(self):
+        import prices
+        now, old, asked = datetime.datetime(2026, 12, 1, 22, 0, tzinfo=datetime.timezone.utc), prices.fetch, []
+
+        def fake(url):
+            if "cnbc" in url:
+                return {"FormattedQuoteResult": {"FormattedQuote": [
+                    {"symbol": "GOOD", "last": "5", "last_time": "2026-12-01T16:00:00.000-0500", "curmktstatus": "POST_MKT", "currencyCode": "USD"},
+                    {"symbol": "LATE", "last": "9", "last_time": "2026-12-01T16:37:05.000-0500", "curmktstatus": "POST_MKT", "currencyCode": "USD"}]}}
+            asked.append(url)
+            return {"data": {"marketStatus": "After-Hours", "stockType": "Common Stock", "primaryData": {}, "secondaryData": {
+                "lastSalePrice": "$7.00", "lastTradeTimestamp": "Closed at Dec 1, 2026 4:00 PM ET"}}}
+        try:
+            prices.fetch = fake
+            got = prices.quotes(["GOOD", "LATE", "NONE"], now)
+            self.assertEqual((got["GOOD"][0], got["LATE"][0], got["NONE"][0], len(asked)), (5.0, 7.0, 7.0, 2))
+            self.assertEqual(prices.quote("LATE", now), (7.0, "2026-12-01T21:00:00Z"))
+        finally:
+            prices.fetch = old
+
+
 class ChangeCheckIsNeverBlind(unittest.TestCase):
     # from 23 Nov to 1 Dec 2026 no price could be read, and "could not check" was saved as "nothing changed", so the pipeline skipped
     def test_no_readable_price_counts_as_a_change(self):
