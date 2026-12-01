@@ -105,6 +105,8 @@ if(c.status!=="approved"||(c.orders||[]).length||!c.ticker||!sz)return "";
 return '<div class="gap"><button class="btn sm" data-p3="log" data-t="'+esc(c.ticker)+'" data-side="buy" data-usd="'+esc(sz)+'">Placed it at your broker? Log the '+esc(c.ticker)+' trade</button></div>';}
 function cardState(c){var s=said(c.id,c.status==="approved"?"yes":(c.status==="declined"?"no":null),c.answered_at);
 if(c.greyed&&c.status==="open"){var gr=String(c.label||c.grey_reason||"REJECTED TODAY: fees eat the gain"),lb=/^(WATCHING|PAPER ONLY|REJECTED TODAY)/.exec(gr),nb=gr.indexOf("Not a buy now: ")===0;if(lb)return '<div class="q" style="opacity:.72"><b style="color:var(--dim)">'+esc(gr.split(":")[0])+':</b> '+esc(gr.slice(gr.indexOf(":")+1))+'</div>';return '<div class="q"><b style="color:var(--tx)">'+(nb?"Not a buy now:":"Not offered:")+'</b> '+esc(nb?gr.slice(15):gr)+'</div>';}
+var ps=c.status==="open"&&c.kind!=="test"&&M.paused?M.paused():"";
+if(ps&&!s)return '<div class="q"><span class="stg stale">'+M.PAUSED+"</span></div>"+ps;
 if(c.status==="open"&&!s&&c.kind==="idea"){
 /* the amount is yours to type; nothing is preset. The smallest amount that still pays after fees is shown as a guide. */
 return '<div class="p3b" style="flex-wrap:wrap;align-items:center"><input type="text" inputmode="decimal" autocomplete="off" data-hold="1" data-p3amt="'+esc(c.id)+'" value="'+esc((AMT||{})[c.id]||"")+'" placeholder="Your amount in $" aria-label="Your amount in dollars" style="flex:1 1 130px;min-width:120px;padding:10px;border-radius:8px;border:1px solid var(--ln,#2a3550);background:transparent;color:var(--tx);font:inherit">'+

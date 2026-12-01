@@ -653,7 +653,7 @@ function get(path){
 var tok=store(K.tok);
 if(tok)return fetch(API+"/contents/"+path+"?ref=main",{cache:"no-store",
 headers:{"Authorization":"Bearer "+tok,"Accept":"application/vnd.github.raw+json"}})
-.then(function(r){if(r.ok)return r.json();if(r.status===404)return null;throw new Error("api "+r.status);})
+.then(function(r){if(r.ok){if(window.MC&&!r.headers.get("x-mc-cached"))return r.json().then(function(j){MC.fresh[path]=Date.now();return j;});return r.json();}if(r.status===404)return null;throw new Error("api "+r.status);})
 .catch(function(){return getRaw(path);});
 return getRaw(path);
 }
@@ -1541,7 +1541,7 @@ health(offline); renderToday(); renderPortfolio(); renderToken(); quickChips(); 
 if(current==="review")renderReview();
 if(window.MC)MC.hooks.forEach(function(f){try{f(offline);}catch(e){}});
 }
-window.MC={S:S,K:K,$:$,esc:esc,num:num,usd:usd,huf:huf,pct:pct,money:money,ago:ago,when:when,store:store,get:get,send:send,show:show,toast:toast,positions:positions,pfVisible:pfVisible,tokenOn:tokenOn,tech:tech,rate:rate,prefill:prefill,chatList:chatList,parsePaste:parsePaste,load:load,hooks:[],cur:function(){return current;}};
+window.MC={S:S,K:K,$:$,esc:esc,num:num,usd:usd,huf:huf,pct:pct,money:money,ago:ago,when:when,store:store,get:get,send:send,show:show,toast:toast,positions:positions,pfVisible:pfVisible,tokenOn:tokenOn,tech:tech,rate:rate,prefill:prefill,chatList:chatList,parsePaste:parsePaste,load:load,hooks:[],fresh:{},cur:function(){return current;}};
 document.addEventListener("click",function(e){
 var b=e.target.closest("button"); if(!b)return;
 if(b.dataset.tab){show(b.dataset.tab);return;}

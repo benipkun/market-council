@@ -67,6 +67,8 @@ return '<div class="q" style="margin-top:6px;border-left:4px solid var(--ac);pad
 (f.stale?'<div style="font-size:12px;color:var(--wn);margin-top:6px">'+esc(f.stale_note||"The last run failed its contradiction check; this is the last good answer.")+'</div>':"")+
 '</div>';}
 function html(){var a=M.X.acts;if(!a||!a.actions)return "";
+/* old or unconfirmed data: no instruction at all, only the pause and why (p28.js works it out on the phone) */
+var ps=M.paused?M.paused():"";if(ps)return M.blk("WHAT TO DO NOW",'<span class="stg stale">'+M.PAUSED+"</span>",ps+monthBox({inputs:a.inputs,month:a.month},a.inputs||{}),"Last worked out "+M.upd(a.as_of)+".");
 var top=a.actions[0]||{},v=view,cnt=a.actions.filter(function(x){return !x.decision;}).length;
 var acts=a.final?a.actions.filter(function(x){return x.type!=="HOLD";}):a.actions;
 /* the badge and the details follow the answer at the top, also when it is the last good (STALE) one */
@@ -91,7 +93,7 @@ if(!(v>0)){note="Type an amount first.";}else{view=null;send("What should I do w
 paint();});
 /* a card the action list buys shows its action line on top, so the card and the list say the same thing */
 var prevTop=M.cardTop;
-M.cardTop=function(c){var h=prevTop?prevTop(c):"",v=c&&c.verdict;if(v&&v.buy)h='<div class="q"><span class="stg live">ACTION '+esc(String(v.n||""))+' IN TODAY\'S LIST</span> '+esc(v.line||"")+'</div>'+h;return h;};
+M.cardTop=function(c){var h=prevTop?prevTop(c):"",v=c&&c.verdict;if(v&&v.buy&&!(M.paused&&M.paused()))h='<div class="q"><span class="stg live">ACTION '+esc(String(v.n||""))+' IN TODAY\'S LIST</span> '+esc(v.line||"")+'</div>'+h;return h;};
 var prev=M.slots["td-dec"];
 M.slots["td-dec"]=function(){setTimeout(paint,0);var h=prev?prev():"";return '<div id="p11-host"></div>'+h;};
 MC.hooks.push(paint);
