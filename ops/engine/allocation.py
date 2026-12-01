@@ -21,6 +21,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fees as F  # noqa: E402
+import trust as TR
 
 ROOT = os.environ.get("MC_ROOT", ".")
 PARTS = ("stocks", "bonds", "etfs")
@@ -142,7 +143,7 @@ def tax_on(row, sell_usd):
     return round(max(0.0, gain) * TAX, 2), round(gain, 2)
 
 
-def plan(target, act, keeps, ideas=None):
+def plan(target, act, keeps, ideas=None, trusted=()):
     """New money first, to the part furthest below target; sales of other positions only if allowed. UBER never sold."""
     inv, cash = act["invested"], act["cash"]
     total = inv + cash
@@ -180,7 +181,7 @@ def plan(target, act, keeps, ideas=None):
                 continue
             if k == "stocks" and uber_over:
                 continue          # UBER alone is above the STOCKS target: that gap closes only with new money (Ben, 16 Nov 2026)
-            rows = sorted([r for r in act["positions"] if r["part"] == k and r["ticker"] not in keeps], key=lambda r: r["value"] - r["cost"])
+            rows = sorted([r for r in act["positions"] if r["part"] == k and r["ticker"] not in keeps and r["ticker"] not in trusted], key=lambda r: r["value"] - r["cost"])
             for r in rows:
                 if over < MIN_ORDER:
                     break
@@ -233,7 +234,8 @@ def run(closes=None, now=None):
     q = rj("state/quant.json", {}) or {}
     assets, opt = q.get("assets") or {}, q.get("opt") or {}
     snap = rj("treasury/snapshot.json", {}) or {}
-    keeps = set(((rj("state/decisions.json", {}) or {}).get("keeps") or {}).keys())
+    dec = rj("state/decisions.json", {}) or {}
+    keeps, trusted = set((dec.get("keeps") or {}).keys()), set(TR.active(dec, now.date()))
     prof = [p for p in (rj("state/profiles.json", {}) or {}).get("people") or [] if p.get("id") == "ben"]
     max_loss = float((prof[0] if prof else {}).get("max_loss_pct") or 30)
     act = actual(snap, assets)
@@ -245,7 +247,7 @@ def run(closes=None, now=None):
            "method": "Plain code (ops/engine/allocation.py). Parts by type: bond funds are BONDS, index and other non-bond funds ETFs, everything else STOCKS. Percentages are of the invested money; cash is shown apart and counts as new money for the plan."}
     if tg:
         out["target_preview"] = preview(tg, A, max_loss) if A else None
-        out["plan"] = plan(tg, act, keeps)
+        out["plan"] = plan(tg, act, keeps, trusted=trusted)
         # one phone message when a part drifts outside the band (only when the set of drifting parts changes)
         prev = (rj("state/allocation/alert.json", {}) or {}).get("outside") or []
         now_out = out["plan"]["outside_band"]

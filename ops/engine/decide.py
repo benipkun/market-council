@@ -15,6 +15,7 @@ import urllib.request
 import numpy as np
 
 import engine as E
+import trust as TR
 
 QUICK = os.environ.get("MC_QUICK") == "1"
 COST = 0.0025
@@ -66,7 +67,7 @@ def read_answers():
         if not n.endswith(".json"):
             continue
         a = E.rj("answers/" + n, None)
-        if not isinstance(a, dict) or str(a.get("kind")) not in ("decision", "morning", "plan", "plan_stop", "keep", "keep_stop", "test_card", "label"):
+        if not isinstance(a, dict) or str(a.get("kind")) not in ("decision", "morning", "plan", "plan_stop", "keep", "keep_stop", "trust", "trust_stop", "test_card", "label"):
             continue
         at = str(a.get("at") or "")
         if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at):
@@ -1037,10 +1038,10 @@ def funding_for(t, pos, keeps, edge_by):
     weak = [p for p in pos if p["t"] != t and p["t"] not in keeps and (edge_by.get(p["t"]) or {}).get("score") is not None and edge_by[p["t"]]["score"] <= 2]
     weak.sort(key=lambda p: (edge_by[p["t"]]["score"], -p["mv"]))
     if not weak:
-        return {"kind": "new_money", "why": "No holding is weak enough to sell for it, and a position you chose to keep is never used."}
+        return {"kind": "new_money", "why": "No holding is weak enough to sell for it, and a position you chose to keep or back is never used."}
     p, s = weak[0], edge_by[weak[0]["t"]]
     return {"kind": "paired_sale", "sell": p["t"], "sell_value": r2(p["mv"]), "sell_weight": r2(p["w"], 4),
-            "why": "%s passes %d of %d checks and is not a position you chose to keep." % (p["t"], s["score"], s["of"])}
+            "why": "%s passes %d of %d checks and is not a position you chose to keep or back." % (p["t"], s["score"], s["of"])}
 
 
 def track(log, key, source, ticker, now, spy_rows):
@@ -1379,6 +1380,10 @@ def main():
     answers = read_answers()
 
     keeps = keep_plans(answers, pos, now)
+    spy_now = E.read_cache("SPY")
+    trust_log = TR.records(answers, prev.get("trust_log"), now, dict((p["t"], p["px"]) for p in pos), spy_now[-1][1] if spy_now else None, set(keeps),
+                           set(p.get("ticker") for p in snap.get("positions") or [] if p.get("ticker") and p.get("qty") != 0))
+    trusted = TR.active({"trust_log": trust_log, "keeps": keeps}, now)      # ideas Ben backs: never sold to pay for another idea
     plan = rebalance(pos, quant, lim, nav, uni, ix, set(keeps))
     old = settle(prev.get("cards") or [], answers, ledger, now)
     done = [c for c in old if c.get("kind") == "rebalance" and c["status"] in ("approved", "done")]
@@ -1428,7 +1433,7 @@ def main():
     # every other source of ideas joins the same desk: scorecard passes, short-term rule entries, the house core
     strat_out, scr = E.rj("state/strategy.json", {}) or {}, E.rj("state/screen.json", {}) or {}
     log = dict(prev.get("ideas_log") or {})
-    ideas, edge_by, also = desk_ideas(strat_out, lab_out, pos, set(keeps), lim, nav, log, answers, now, old)
+    ideas, edge_by, also = desk_ideas(strat_out, lab_out, pos, set(keeps) | set(trusted), lim, nav, log, answers, now, old)
     records = idea_records(ideas, log, strat_out, lab_out)
     liq = liquidity([x["ticker"] for x in ideas if x.get("ticker") and x.get("kind") == "idea"], prev.get("liquidity"), now)
     for x in ideas:
@@ -1476,7 +1481,7 @@ def main():
     # so the cards, the phone, the morning check and the action list never disagree
     try:
         import actions
-        verdict = actions.verdicts(wanted, keeps, lim, FEE_PCT, FEE_MIN)
+        verdict = actions.verdicts(wanted, keeps, lim, FEE_PCT, FEE_MIN, trust_log)
     except Exception as e:
         verdict = {}
         print("actions: the cards were not judged (%s: %s)" % (type(e).__name__, str(e)[:120]))
@@ -1567,7 +1572,7 @@ def main():
     pmu = sum(p["w"] * (p.get("mu") or 0.0) for p in pos)
     plans = timed_plans(answers, ledger, now, tranche)
     out = {"as_of": now, "profile": {"label": prof.get("label"), "level": prof.get("risk_level"), "max_loss_pct": prof.get("max_loss_pct"), "limits": lim},
-           "cards": cards, "screen": rows, "shorts": shorts, "rebalance": plan, "plans": plans, "holds": hp, "keeps": keeps,
+           "cards": cards, "screen": rows, "shorts": shorts, "rebalance": plan, "plans": plans, "holds": hp, "keeps": keeps, "trust_log": trust_log, "trust_summary": TR.summary(trust_log),
            "portfolio_range": {"months": 12, "low": r2(math.exp((pmu - pvol * pvol / 2) - Z80 * pvol) - 1, 4), "mid": r2(math.exp(pmu - pvol * pvol / 2) - 1, 4),
                                "high": r2(math.exp((pmu - pvol * pvol / 2) + Z80 * pvol) - 1, 4), "mu": r2(pmu, 4), "vol": pvol} if pvol else None,
            "goal": goal(E.rj("state/plan.json", {}), nav, E.rj("state/fx.json", {}), pvol, pmu, now, E.rj("state/contribution.json", {})),

@@ -601,6 +601,156 @@ class SwapSafety(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class TrustedIdeas(unittest.TestCase):
+    # Ben, 1 Dec 2026: "sometimes the app should put trust into my ideas". Trust stops swaps and target-split sales of one
+    # holding until a date. It never touches the maximum-loss rule, the take-profit, a number or a size.
+    def ask(self, **kw):
+        return dict({"kind": "trust", "id": "trust-old-1", "ticker": "OLD", "by": "2027-03-01", "note": "comeback", "at": "2026-12-01T08:00:00Z"}, **kw)
+
+    def rec(self, answers, prev=(), day="2026-12-02", px=None, spy=100.0, kept=(), **kw):
+        import trust as T
+        return T.records(answers, list(prev), day, {"OLD": 20.0} if px is None else px, spy, kept, **kw)
+
+    def trusted(self, **kw):
+        import trust as T
+        return T.active({"trust_log": self.rec([self.ask(**kw)])}, "2026-12-02")
+
+    def test_trust_starts_and_ends_on_its_date(self):
+        import trust as T
+        log = self.rec([self.ask()])
+        self.assertEqual(list(T.active({"trust_log": log}, "2026-12-02")), ["OLD"])
+        self.assertEqual(T.active({"trust_log": log}, "2027-03-01"), {})        # even when the desk has not run again
+        end = self.rec([], log, "2027-03-01", {"OLD": 30.0}, 110.0)[0]          # kept even after its answer file is too old to be read
+        self.assertEqual((end["status"], end["move"], end["fund_move"]), ("ended", 0.5, 0.1))
+        self.assertEqual(self.rec([self.ask()], [end], "2027-06-01", {"OLD": 5.0}, 200.0)[0]["move"], 0.5)     # an ended result is final
+
+    def test_a_missing_price_never_ends_trust(self):
+        log = self.rec([self.ask()], [], px={}, held={"OLD"})                     # no price on the first day either
+        self.assertEqual(log[0]["status"], "active")
+        log = self.rec([], log, "2026-12-03", {"OLD": 0.0}, None, held={"OLD"})
+        self.assertEqual((log[0]["status"], log[0]["move"]), ("active", None))
+        log = self.rec([], log, "2026-12-04", {"OLD": 20.0}, 100.0, held={"OLD"})  # scoring starts with the first pair of prices
+        self.assertEqual(log[0]["scored_from"], "2026-12-04")
+        log = self.rec([], log, "2026-12-07", {"OLD": 22.0}, 101.0, held={"OLD"})
+        self.assertEqual((log[0]["move"], log[0]["fund_move"]), (0.1, 0.01))
+        self.assertEqual(self.rec([], log, "2026-12-08", {"OLD": 22.0}, 101.0, held=set())[0]["why"], "sold")
+
+    def test_a_late_run_does_not_score_days_after_the_end(self):
+        log = self.rec([], self.rec([self.ask()]), "2027-02-26", {"OLD": 22.0}, 105.0)
+        end = self.rec([], log, "2027-03-20", {"OLD": 90.0}, 300.0)[0]
+        self.assertEqual((end["status"], end["ended"], end["move"], end["scored_to"]), ("ended", "2027-03-01", 0.1, "2027-02-26"))
+
+    def test_should_i_sell_says_sell_at_the_take_profit(self):
+        c = ctx()
+        c["trusted"] = self.trusted()
+        c["plans"] = {"OLD": {"ticker": "OLD", "take_profit": float(c["hold"]["OLD"]["price"]) - 1, "stop": 1.0}}
+        a = A.should_sell("OLD", c)[0]
+        self.assertEqual((a["type"], a.get("take_profit")), ("SELL", True))
+        c["keeps"] = {"OLD": {"target": 99.0, "by": "2027-10-05"}}
+        self.assertEqual(A.should_sell("OLD", c)[0]["type"], "HOLD")
+
+    def test_trust_always_has_an_end(self):
+        self.assertEqual(self.rec([self.ask(by=None)])[0]["until"], "2027-03-01")
+        self.assertEqual(self.rec([self.ask(by="2035-01-01")])[0]["until"], "2027-12-01")
+        self.assertEqual(self.rec([self.ask(by="2026-11-01")]), [])
+        self.assertEqual(self.rec([self.ask(ticker="<b>")]), [])
+
+    def test_stop_sale_and_renewal_end_it(self):
+        log = self.rec([self.ask()])
+        self.assertEqual(self.rec([self.ask(), {"kind": "trust_stop", "id": "trust-old-1", "at": "2026-12-03T08:00:00Z"}], log, "2026-12-03")[0]["status"], "ended")
+        self.assertEqual(self.rec([self.ask()], log, "2026-12-03", {"NEW": 1.0})[0]["status"], "ended")
+        two = self.rec([self.ask(), self.ask(id="trust-old-2", at="2026-12-05T08:00:00Z")], log, "2026-12-05")
+        self.assertEqual([(x["id"], x["status"]) for x in two], [("trust-old-1", "ended"), ("trust-old-2", "active")])
+
+    def test_a_share_not_held_or_a_conviction_holding_is_not_trusted(self):
+        self.assertEqual(self.rec([self.ask(ticker="ZZZ")]), [])
+        self.assertEqual(self.rec([self.ask()], kept=("OLD",)), [])
+
+    def test_a_trusted_holding_never_pays_for_a_swap(self):
+        c = ctx()
+        self.assertEqual(A.today(ctx())[0][0]["sell"]["ticker"], "OLD")          # without trust it does
+        c["trusted"] = self.trusted()
+        acts, cands = A.today(c)
+        self.assertEqual([a for a in acts if a["type"] == "SWAP"], [])
+        self.assertEqual(A.swap_options(cands, acts, c), [])
+        a = A.should_sell("OLD", c)[0]
+        self.assertEqual(a["type"], "HOLD")
+        self.assertIn("2027-03-01", a["line"])
+
+    def test_the_desk_judges_its_cards_with_the_same_trust(self):
+        # the desk builds its own inputs, so without the log its cards would still say "in today's answer"
+        seen, old = [], (A.build_ctx, A.verdicts_from)
+        A.build_ctx, A.verdicts_from = lambda dec=None: seen.append(dec), lambda c: {}
+        try:
+            log = self.rec([self.ask()])
+            A.verdicts([], trust_log=log)
+        finally:
+            A.build_ctx, A.verdicts_from = old
+        self.assertEqual(seen[0]["trust_log"], log)
+        src = open(os.path.join(HERE, "..", "ops", "engine", "decide.py"), encoding="utf-8").read()
+        self.assertRegex(src, r"actions[.]verdicts[(]wanted.*trust_log")
+
+    def test_the_maximum_loss_and_take_profit_still_sell_it(self):
+        c = ctx()
+        c["trusted"] = self.trusted()
+        c["cards"] = c["cards"] + [{"id": "S1", "key": "SELL:OLD", "kind": "sell", "status": "open", "ticker": "OLD"}]
+        self.assertIn(("SELL", "OLD"), [(a["type"], a.get("ticker")) for a in A.today(c)[0]])
+        c = ctx()
+        c["trusted"] = self.trusted()
+        c["plans"] = {"OLD": {"ticker": "OLD", "take_profit": float(c["hold"]["OLD"]["price"]) - 1, "stop": 1.0}}
+        self.assertTrue(any(a.get("take_profit") is True and a["ticker"] == "OLD" for a in A.today(c)[0]))
+
+    def test_trust_changes_no_size_or_forecast(self):
+        a, b = ctx(), ctx()
+        b["trusted"] = self.trusted()
+        pick = lambda c: [(x["t"], x["cap"], x["forecast"] if "forecast" in x else None) for x in A.candidates(c)]
+        self.assertEqual(pick(a), pick(b))
+
+    def test_a_target_split_sale_leaves_it_out(self):
+        c = ctx()
+        c["alloc"] = {"plan": {"steps": [{"type": "SELL", "ticker": "OLD", "usd": 100.0, "part": "stocks"}]}}
+        self.assertTrue(any(a["type"] == "SELL" for a in A.alloc_tickets(c, 0.0)[0]))
+        c["trusted"] = self.trusted()
+        self.assertFalse(any(a["type"] == "SELL" for a in A.alloc_tickets(c, 0.0)[0]))
+
+    def test_the_check_catches_a_swap_out_of_a_trusted_holding(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "state"))
+            log = self.rec([self.ask(by="2099-01-01", at="2098-12-01T08:00:00Z")])
+            json.dump({"cards": [], "keeps": {}, "trust_log": log}, open(os.path.join(d, "state", "decisions.json"), "w"))
+            for act, bad in (({"type": "SWAP", "ticker": "X", "sell": {"ticker": "OLD"}}, True), ({"type": "SELL", "ticker": "OLD", "alloc": True}, True),
+                             ({"type": "SELL", "ticker": "OLD", "key": "SELL:OLD"}, False)):
+                json.dump({"actions": [act]}, open(os.path.join(d, "state", "actions.json"), "w"))
+                self.assertEqual(any("idea you back" in v for v in C.check_conviction(d)), bad, act)
+            json.dump({"actions": [], "swap_options": [{"type": "SWAP", "ticker": "X", "sell": {"ticker": "OLD"}}]}, open(os.path.join(d, "state", "actions.json"), "w"))
+            self.assertTrue(any("idea you back" in v for v in C.check_conviction(d)))
+        finally:
+            C.ROOT = "."
+            shutil.rmtree(d)
+
+    def test_the_record_needs_twenty_ended_ideas(self):
+        import trust as T
+        one = dict(self.rec([self.ask()])[0], status="ended", move=0.5, fund_move=0.1)
+        self.assertIn("too few", T.summary([one] * 19)["text"])
+        self.assertNotIn("too few", T.summary([one] * 20)["text"])
+        self.assertEqual(T.summary([one] * 20)["beat"], 20)
+
+
+class CopiedEngineFiles(unittest.TestCase):
+    # 1 Dec 2026: the questions job copies a named list of engine files; a new import missing from that list stops every answer
+    def test_every_engine_file_a_job_needs_is_copied(self):
+        root = os.path.join(HERE, "..")
+        eng = set(f[:-3] for f in os.listdir(os.path.join(root, "ops", "engine")) if f.endswith(".py"))
+        for w in sorted(os.listdir(os.path.join(root, ".github", "workflows"))):
+            with open(os.path.join(root, ".github", "workflows", w), encoding="utf-8") as f:
+                got = set(re.findall(r"_code/ops/engine/(\w+)[.]py", f.read()))
+            for g in sorted(got & eng):
+                with open(os.path.join(root, "ops", "engine", g + ".py"), encoding="utf-8") as f:
+                    need = set(re.findall(r"^(?:import|from) (\w+)", f.read(), re.M)) & eng
+                self.assertEqual(need - got, set(), "%s copies %s.py but not what it imports" % (w, g))
+
+
 class OneSwapPerIdea(unittest.TestCase):
     # 30 Nov 2026: the answer bought TXN by selling ANT, and "other swaps" offered TXN again by selling TRGP and PFE
     def options(self, pairs, acts=()):
