@@ -136,3 +136,15 @@ jobs:
             git config user.name "Market Council Engine" && git config user.email "engine@market-council.local"
             if git add outbox/queue >/dev/null 2>&1 && git commit -q -m "Alert: a job failed" >/dev/null 2>&1 && git push -q origin HEAD:main >/dev/null 2>&1; then echo "alert queued for the phone"; else echo "alert NOT queued: the private records refused the message"; fi
           else echo "alert NOT queued: the private records could not be reached"; fi
+      - name: Check in with the separate monitor
+        # last, and even after a failed step: the report is read back from the records, so only a saved one counts.
+        # Skipped while the HC_PING secret or the file is missing (a rollback can remove the file, not this step).
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          HC_PING: ${{ secrets.HC_PING }}
+        run: |
+          if [ ! -e _code/ops/checkin.py ]; then echo "check-in: not installed"; exit 0; fi
+          git fetch -q origin main 2>/dev/null || { echo "check-in: the records could not be read back"; echo "" | python3 _code/ops/checkin.py; exit 1; }
+          git show origin/main:state/health.json 2>/dev/null | python3 _code/ops/checkin.py

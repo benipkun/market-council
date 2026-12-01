@@ -1861,6 +1861,53 @@ class AnOutageIsNeverHidden(unittest.TestCase):
             self.assertIn('"wanted": wanted', f.read())
 
 
+class SeparateMonitor(unittest.TestCase):
+    # a check-in with a service outside GitHub and Claude; when it stops, that service emails Ben (Live Watch Part 0, step 5)
+    NOW = datetime.datetime(2026, 12, 2, 15, 0, tzinfo=datetime.timezone.utc)
+
+    def h(self, **k):
+        return json.dumps(dict({"as_of": "2026-12-02T14:55:00Z", "problems": [], "data": [{"id": "desk"}]}, **k))
+
+    def test_only_a_fresh_saved_report_without_a_problem_is_ok(self):
+        import checkin as C
+        self.assertEqual(C.verdict(self.h(), self.NOW), "ok")
+        self.assertEqual(C.verdict(self.h(problems=[{"alert": False}]), self.NOW), "ok")
+        for bad in ("", "{", "[]", "null", self.h(as_of="2026-12-02T14:30:00Z"), self.h(as_of="2026-12-02T15:30:00Z"), self.h(as_of=None),
+                    self.h(data=[]), self.h(problems=None), self.h(problems=[{"alert": True}]), self.h(problems=[{"key": "token"}])):
+            self.assertEqual(C.verdict(bad, self.NOW), "fail", bad)
+
+    def test_only_the_monitor_can_be_called_and_nothing_private_is_sent(self):
+        import checkin as C
+        link = "https://hc-ping.com/" + "0" * 36
+        self.assertEqual(C.target(link + "/", "ok"), link)
+        self.assertEqual(C.target(link, "fail"), link + "/fail")
+        for bad in ("", None, "http://hc-ping.com/" + "0" * 36, "https://example.com/" + "0" * 36, "https://hc-ping.com/", link + "?a=b",
+                    "https://hc-ping.com@example.com/" + "0" * 36):
+            self.assertIsNone(C.target(bad, "ok"), bad)
+
+    def test_temporary_errors_are_retried_three_times_and_a_refusal_is_not(self):
+        import urllib.error
+        import checkin as C
+        for code, calls in ((503, 4), (404, 1), (None, 4)):
+            seen, waits = [], []
+
+            def opener(url, timeout):
+                seen.append(url)
+                raise urllib.error.HTTPError(url, code, "x", None, None) if code else OSError("down")
+            self.assertFalse(C.send("u", opener, waits.append))
+            self.assertEqual(len(seen), calls)
+            self.assertEqual(waits, sorted(waits))
+
+    def test_the_job_reads_the_saved_report_back_last_and_even_after_a_failure(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "watch.yml"), encoding="utf-8") as f:
+            text = f.read()
+        step = text[text.index("- name: Check in with the separate monitor"):]
+        self.assertEqual(step.count("- name:"), 1)
+        for part in ("if: always()", "continue-on-error: true", "git fetch -q origin main", "git show origin/main:state/health.json", "_code/ops/checkin.py",
+                     "HC_PING: ${{ secrets.HC_PING }}"):
+            self.assertIn(part, step)
+
+
 class PhoneStatusRules(unittest.TestCase):
     # the status bar works on the phone, so health.json must carry the limits the phone needs (Live Watch Part 0, step 6)
     def read(self, *p):
