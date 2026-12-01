@@ -784,23 +784,11 @@ def today(ctx):
             acts.append(a)
     # Ben, 17 Nov 2026: consider selling on a reasonable upside. A holding (never a conviction holding) that has reached the
     # take-profit in its order plan gets a SELL line with its numbers; the proceeds become free cash for the next action
-    for t, pl in sorted((ctx.get("plans") or {}).items()):
-        h = ctx["hold"].get(t)
-        tp = pl.get("take_profit")
-        if not h or t in ctx["keeps"] or not tp or not h.get("price") or float(h["price"]) < float(tp) or t in [a.get("ticker") for a in acts if a["type"] == "SELL"]:
-            continue
-        # board cycle 9 (I56): plans.py sets a holding's take-profit at price + 2 x (price - stop), so the price "reaches" it only
-        # when it is at or below the stop. That is a loss, not a take-profit: no "take-profit reached" line then.
-        if pl.get("stop") is not None and float(tp) <= float(pl["stop"]):
-            continue
-        sn = sell_numbers(t, ctx)
-        a = {"type": "SELL", "ticker": t, "key": "TP:" + t, "take_profit": True, "flags": ["take-profit reached"],
-             "line": "SELL %s %s at limit $%.2f: it reached the take-profit of $%.2f in its plan (%s). Proceeds $%s after $%.2f fees; %s." % (
-                 fmt_sh(sn["shares"]), t, sn["limit"], float(tp), pl.get("take_profit_why") or "the plan's target", money(sn["proceeds"]), sn["fees"], sn["tax_note"]),
-             "head": "Sell %s %s: take-profit reached" % (fmt_sh(sn["shares"]), t)}
-        a.update(dict((k, v) for k, v in sn.items() if k not in a))
-        acts.append(a)
-        cash += sn["proceeds"]
+    for t in sorted(ctx.get("plans") or {}):
+        a = take_profit_sale(t, ctx) if t not in [x.get("ticker") for x in acts if x["type"] == "SELL"] else None
+        if a:
+            acts.append(a)
+            cash += a["proceeds"]
     if ((ctx.get("alloc") or {}).get("plan") or {}).get("steps") and not ctx["stale"]:
         tk, cash = alloc_tickets(ctx, cash)
         acts += tk
@@ -828,6 +816,26 @@ def today(ctx):
             if a.get("ticker") == x.get("ticker") and x.get("headline"):
                 a["line"] = a.get("line", "") + " Quant lab (%s, %s, sent by you): %s" % (x.get("tool"), x.get("label"), x["headline"])
     return number(one_sale_each(acts)), cands
+
+
+def take_profit_sale(t, ctx):
+    """The SELL line of a holding (never a conviction holding) that reached its plan's take-profit, or None. Today's answer
+    and "should I sell?" both use it, so they never disagree (1 Dec 2026)."""
+    pl, h = (ctx.get("plans") or {}).get(t) or {}, ctx["hold"].get(t)
+    tp = pl.get("take_profit")
+    if not h or t in ctx["keeps"] or not tp or not h.get("price") or float(h["price"]) < float(tp):
+        return None
+    # board cycle 9 (I56): plans.py sets a holding's take-profit at price + 2 x (price - stop), so the price "reaches" it only
+    # when it is at or below the stop. That is a loss, not a take-profit: no "take-profit reached" line then.
+    if pl.get("stop") is not None and float(tp) <= float(pl["stop"]):
+        return None
+    sn = sell_numbers(t, ctx)
+    a = {"type": "SELL", "ticker": t, "key": "TP:" + t, "take_profit": True, "flags": ["take-profit reached"],
+         "line": "SELL %s %s at limit $%.2f: it reached the take-profit of $%.2f in its plan (%s). Proceeds $%s after $%.2f fees; %s." % (
+             fmt_sh(sn["shares"]), t, sn["limit"], float(tp), pl.get("take_profit_why") or "the plan's target", money(sn["proceeds"]), sn["fees"], sn["tax_note"]),
+         "head": "Sell %s %s: take-profit reached" % (fmt_sh(sn["shares"]), t)}
+    a.update(dict((k, v) for k, v in sn.items() if k not in a))
+    return a
 
 
 def one_sale_each(acts):
@@ -1107,6 +1115,9 @@ def should_sell(t, ctx):
         return number([{"type": "HOLD", "ticker": t, "line": "You do not hold %s, so there is nothing to sell." % t}])
     if t in ctx["keeps"]:
         return number([hold_keep(t, ctx)])
+    a = take_profit_sale(t, ctx)
+    if a:
+        return number([a])
     sn = sell_numbers(t, ctx)
     swaps = [swap_line(x, ctx) for x in candidates(ctx) if qualifies(x) and x["fund_sell"] == t]
     swaps = [s for s in swaps if s]

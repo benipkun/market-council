@@ -163,7 +163,7 @@ var body=k?'<div class="q me"><b>You back '+esc(t)+' until '+esc(dl(k.until))+'.
 '<label class="fld"><span>Until (at most a year)</span><input id="tr-by" type="date" value="'+new Date(Date.now()+90*86400000).toISOString().slice(0,10)+'"></label>'+
 '<div class="gap"><button class="btn" style="width:100%" data-p3="trust" data-t="'+esc(t)+'">Back it until this date</button></div><div class="src">'+rule+'</div></details>';
 body+=mine.filter(function(r){return r!==k;}).slice(-3).map(function(r){return M.kv("Ended "+esc(M.sd(r.ended||r.until))+(r.why?" ("+esc(r.why)+")":""),score(r));}).join("");
-return M.blk("IDEAS YOU BACK",M.tag(d.as_of,14),body+'<div id="tr-stat"></div>',"All your backed ideas, kept apart from the system's record: "+esc((d.trust_summary||{}).text||"none yet.")+" Price moves are counted from the first desk run after you back an idea; fees and dividends are not included. "+M.upd(d.as_of)+".");}
+return M.blk("IDEAS YOU BACK",M.tag(d.as_of,14),body+'<div id="tr-stat"></div>',"All your backed ideas, kept apart from the system's record: "+esc((d.trust_summary||{}).text||"none yet.")+" Price moves are counted from the first desk run with both prices after you back an idea; fees and dividends are not included. "+M.upd(d.as_of)+".");}
 
 /* ---------- position panel: decision card and hold plan (items 13, 16) ---------- */
 M.slots["pp-dec"]=function(t){var d=D();if(!d)return "";var cs=(d.cards||[]).filter(function(c){return (c.status==="open"||c.status==="approved")&&(c.ticker===t||(c.orders||[]).some(function(o){return o.ticker===t;})||(c.legs||[]).some(function(o){return o.ticker===t;}));});

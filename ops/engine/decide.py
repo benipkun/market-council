@@ -1381,7 +1381,8 @@ def main():
 
     keeps = keep_plans(answers, pos, now)
     spy_now = E.read_cache("SPY")
-    trust_log = TR.records(answers, prev.get("trust_log"), now, dict((p["t"], p["px"]) for p in pos), spy_now[-1][1] if spy_now else None, set(keeps))
+    trust_log = TR.records(answers, prev.get("trust_log"), now, dict((p["t"], p["px"]) for p in pos), spy_now[-1][1] if spy_now else None, set(keeps),
+                           set(p.get("ticker") for p in snap.get("positions") or [] if p.get("ticker") and p.get("qty") != 0))
     trusted = TR.active({"trust_log": trust_log, "keeps": keeps}, now)      # ideas Ben backs: never sold to pay for another idea
     plan = rebalance(pos, quant, lim, nav, uni, ix, set(keeps))
     old = settle(prev.get("cards") or [], answers, ledger, now)

@@ -607,9 +607,9 @@ class TrustedIdeas(unittest.TestCase):
     def ask(self, **kw):
         return dict({"kind": "trust", "id": "trust-old-1", "ticker": "OLD", "by": "2027-03-01", "note": "comeback", "at": "2026-12-01T08:00:00Z"}, **kw)
 
-    def rec(self, answers, prev=(), day="2026-12-02", px=None, spy=100.0, kept=()):
+    def rec(self, answers, prev=(), day="2026-12-02", px=None, spy=100.0, kept=(), **kw):
         import trust as T
-        return T.records(answers, list(prev), day, {"OLD": 20.0} if px is None else px, spy, kept)
+        return T.records(answers, list(prev), day, {"OLD": 20.0} if px is None else px, spy, kept, **kw)
 
     def trusted(self, **kw):
         import trust as T
@@ -620,9 +620,34 @@ class TrustedIdeas(unittest.TestCase):
         log = self.rec([self.ask()])
         self.assertEqual(list(T.active({"trust_log": log}, "2026-12-02")), ["OLD"])
         self.assertEqual(T.active({"trust_log": log}, "2027-03-01"), {})        # even when the desk has not run again
-        end = self.rec([], log, "2027-03-02", {"OLD": 30.0}, 110.0)[0]          # kept even after its answer file is too old to be read
+        end = self.rec([], log, "2027-03-01", {"OLD": 30.0}, 110.0)[0]          # kept even after its answer file is too old to be read
         self.assertEqual((end["status"], end["move"], end["fund_move"]), ("ended", 0.5, 0.1))
         self.assertEqual(self.rec([self.ask()], [end], "2027-06-01", {"OLD": 5.0}, 200.0)[0]["move"], 0.5)     # an ended result is final
+
+    def test_a_missing_price_never_ends_trust(self):
+        log = self.rec([self.ask()], [], px={}, held={"OLD"})                     # no price on the first day either
+        self.assertEqual(log[0]["status"], "active")
+        log = self.rec([], log, "2026-12-03", {"OLD": 0.0}, None, held={"OLD"})
+        self.assertEqual((log[0]["status"], log[0]["move"]), ("active", None))
+        log = self.rec([], log, "2026-12-04", {"OLD": 20.0}, 100.0, held={"OLD"})  # scoring starts with the first pair of prices
+        self.assertEqual(log[0]["scored_from"], "2026-12-04")
+        log = self.rec([], log, "2026-12-07", {"OLD": 22.0}, 101.0, held={"OLD"})
+        self.assertEqual((log[0]["move"], log[0]["fund_move"]), (0.1, 0.01))
+        self.assertEqual(self.rec([], log, "2026-12-08", {"OLD": 22.0}, 101.0, held=set())[0]["why"], "sold")
+
+    def test_a_late_run_does_not_score_days_after_the_end(self):
+        log = self.rec([], self.rec([self.ask()]), "2027-02-26", {"OLD": 22.0}, 105.0)
+        end = self.rec([], log, "2027-03-20", {"OLD": 90.0}, 300.0)[0]
+        self.assertEqual((end["status"], end["ended"], end["move"], end["scored_to"]), ("ended", "2027-03-01", 0.1, "2027-02-26"))
+
+    def test_should_i_sell_says_sell_at_the_take_profit(self):
+        c = ctx()
+        c["trusted"] = self.trusted()
+        c["plans"] = {"OLD": {"ticker": "OLD", "take_profit": float(c["hold"]["OLD"]["price"]) - 1, "stop": 1.0}}
+        a = A.should_sell("OLD", c)[0]
+        self.assertEqual((a["type"], a.get("take_profit")), ("SELL", True))
+        c["keeps"] = {"OLD": {"target": 99.0, "by": "2027-10-05"}}
+        self.assertEqual(A.should_sell("OLD", c)[0]["type"], "HOLD")
 
     def test_trust_always_has_an_end(self):
         self.assertEqual(self.rec([self.ask(by=None)])[0]["until"], "2027-03-01")
