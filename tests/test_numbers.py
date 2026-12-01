@@ -457,25 +457,25 @@ class Actions(unittest.TestCase):
         self.assertAlmostEqual(acts[1]["usd"], 303.03 - acts[0]["usd"] - acts[0]["fees"], places=2)
         self.assertIn("as cash", acts[1]["line"])
 
-    def test_an_idea_that_makes_money_but_trails_the_index_is_a_labelled_buy(self):
-        # a year-long plan: 40% take-profit (+16%) first, 30% stop (-8%) first gives +4.0%, below the index fund's 8.61%
+    def test_an_idea_that_makes_money_but_trails_the_sp500_stays_on_paper(self):
+        # a year-long plan: 40% take-profit (+16%) first, 30% stop (-8%) first gives +4.0%, below the S&P 500's 8.61% (rule of 1 Dec 2026)
         c = self.ctx()
         c["fct"]["NEW"]["h"]["by"]["due"] = "2027-10-14"
         c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.4
         acts, cands = A.today(c)
-        self.assertEqual((acts[0]["type"], acts[0]["ticker"], acts[0]["tier"]), ("BUY", "NEW", 2))   # not a swap: no 1-year forecast shows it clearly better than OLD
-        self.assertIn("trails the S&P 500", acts[0]["flags"])
-        self.assertAlmostEqual(acts[0]["expected_usd"], 1.76, places=2)                            # 100 x 4% - 2 x $1.12
+        self.assertEqual((acts[0]["type"], acts[0].get("ticker")), ("HOLD", None))
+        self.assertIn("+4.0% against +8.6%", A.verdicts_from(c)["SCORE:NEW"]["why"])
         c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.1                                       # 1.6% - 2.4%: loses money
         acts, cands = A.today(c)
         # stocks only (1 Dec 2026): with no stock idea to buy, the free cash stays as cash
         self.assertEqual((acts[0]["type"], acts[0].get("ticker")), ("HOLD", None))
 
     def year_ctx(self, **kw):
-        # NEW trails the S&P 500 (tier 2); in a year the Forecaster's middle outcome is +8% for NEW and -10% for OLD
+        # NEW is above the S&P 500: 70% of +16% less 10% of -8% is +10.4% against +8.6%; in a year the Forecaster's middle outcome is +8% for NEW and -10% for OLD
         c = self.ctx(**kw)
         c["fct"]["NEW"]["h"]["by"]["due"] = "2027-10-14"
-        c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.4
+        c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.7
+        c["fct"]["NEW"]["h"]["by"]["f"]["stop_first"]["p"] = 0.1
         c["fct"]["NEW"].update(price=100.0)
         c["fct"]["NEW"]["h"]["1y"] = {"median": 108.0, "f": {"beat": {"p": 0.52}}}
         c["fct"]["OLD"].update(price=20.0)
@@ -486,7 +486,7 @@ class Actions(unittest.TestCase):
     def test_sell_this_buy_this_instead_when_clearly_better(self):
         acts, _ = A.today(self.year_ctx())
         a = acts[0]
-        self.assertEqual((a["type"], a["sell"]["ticker"], a["buy"]["ticker"], a["tier"]), ("SWAP", "OLD", "NEW", 2))
+        self.assertEqual((a["type"], a["sell"]["ticker"], a["buy"]["ticker"], a["tier"]), ("SWAP", "OLD", "NEW", 1))
         self.assertIn("+8.0% for NEW against -10.0% for OLD", a["why_better"])
         self.assertGreaterEqual(a["margin"], A.SWAP_MARGIN)                     # 18 points less the switch costs
         self.assertEqual(A.should_sell("OLD", self.year_ctx())[0]["type"], "SWAP")   # the sell answer agrees with the list
@@ -537,10 +537,10 @@ class Actions(unittest.TestCase):
         fresh.pop("status")                                                   # the desk judges fresh ideas before they have a status
         self.assertIn("SCORE:NEW", A.verdicts_from(dict(c, cards=A.as_open([fresh]))))
         c["fct"]["NEW"]["h"]["by"]["due"] = "2027-10-14"
-        c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.2                                       # +0.8% before fees: the fees take it
+        c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.2                                       # +0.8%, far below the S&P 500
         v = A.verdicts_from(c)["SCORE:NEW"]
         self.assertFalse(v["buy"])
-        self.assertIn("index fund", v["why"])
+        self.assertIn("S&P 500", v["why"])
 
     def test_diversification_one_buy_per_sector_and_new_sectors_first(self):
         c = self.ctx(sector={"NEW": "Energy", "TWO": "Energy", "ALT": "Utilities", "KEEP": "Utilities"}, held_sectors=["Utilities"])

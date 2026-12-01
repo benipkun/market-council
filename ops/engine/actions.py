@@ -293,10 +293,15 @@ def beats_index(x):
 
 
 def qualifies(x):
-    # Rule of 23 Oct 2026 (Ben): ideas that beat the index fund always come first; an idea expected to make money after
-    # fees is a BUY too, labelled as trailing the index fund. Held-back ideas (stale data, no forecast, failed price
-    # check) never qualify.
-    return not x["held_back"] and x["edge"] is not None and x["edge"] > 0
+    # Rule of 1 Dec 2026 (Ben), in place of the one of 23 Oct 2026 (a gain above zero was enough): the estimated gain must be
+    # above the S&P 500's over the same time; other ideas stay on paper. wins() checks it again after fees at the real size.
+    # Held-back ideas (stale data, no forecast, failed price check, no confirmed US dollar share) never qualify.
+    return not x["held_back"] and x["edge"] is not None and x.get("index_edge") is not None and x["edge"] > 0 and x["edge"] > x["index_edge"]
+
+
+def wins(a):
+    e, i = (a or {}).get("expected_usd"), (a or {}).get("index_usd")
+    return e is not None and i is not None and e > 0 and e > i
 
 
 def tier(x):
@@ -329,14 +334,19 @@ def mark_tier(a, x):
     return a
 
 
+BEHIND = "its estimated gain is not above the S&P 500's over the same time"
+
+
 def reason(x):
     # the first reason an idea is not a BUY
     if x["held_back"]:
         r = x["held_back"][0]
     elif x["edge"] is not None and x["edge"] <= 0:
         r = x["vs_index"]
+    elif x["edge"] is not None and not qualifies(x):
+        r = BEHIND + (" (%+.1f%% against %+.1f%%)" % (100 * x["edge"], 100 * x["index_edge"]) if x.get("index_edge") is not None else "")
     elif x["edge"] is not None:
-        r = "the fees take its expected gain at the size allowed (" + str(x["vs_index"]) + ")"
+        r = BEHIND + " after fees at the size allowed"
     else:
         r = (x["disagree"] or ["no forecast for it yet"])[0]
     r = str(r)
@@ -493,7 +503,7 @@ def swap_for(x, s, ctx, why):
         a["line"] += " " + FRACTION       # board cycle 1 (Rita): the swap line had dropped this note
     a["line"] += " " + a["quote_note"]
     a["head"] = "Sell %s %s, buy %s %s with the money" % (fmt_sh(sn["shares"]), s, fmt_sh(b["shares"]), x["t"])
-    return a
+    return a if wins(a) else None
 
 
 def hold_keep(t, ctx):
@@ -737,11 +747,14 @@ def today(ctx):
         if not a:
             usd, pays = min(x["cap"], cash), "free cash"
             a = buy_line(x, usd, ctx, pays)
+            if a and not wins(a):                      # before any cash is set aside for it
+                x["skip_reason"] = BEHIND + " after fees at the size allowed"
+                continue
             if a and pays == "free cash":
                 cash -= a["usd"] + a["fees"]
             if a and x["t"] in ctx["hold"]:
                 a["line"] += " You already hold $%s of %s; this adds to it." % (money(ctx["hold"][x["t"]]["value"]), x["t"])
-        if a and a["expected_usd"] is not None and a["expected_usd"] > 0:
+        if a and wins(a):
             a["line"] += mix_note(x, ctx)
             acts.append(mark_tier(a, x))
             if x.get("sector"):
@@ -902,6 +915,8 @@ def label_for(c, why, ctx):
     w = str(why or "")
     if w.startswith("PAPER ONLY"):
         return "PAPER ONLY: being tested, not advice to trade. " + w[len("PAPER ONLY: "):][:1].upper() + w[len("PAPER ONLY: ") + 1:] + "."
+    if BEHIND in w:
+        return "PAPER ONLY: not a real ticket, because " + w.rstrip(".") + "."
     if "fails its own test" in w or c.get("key") in ("CORE", "REBAL") or c.get("kind") == "rebalance":
         return "PAPER ONLY: being tested, not advice to trade."
     if "Waiting for the Forecaster" in w or "no forecast" in w:
@@ -1008,12 +1023,12 @@ def why_nothing(cands, ctx):
     if not cands:
         return "There is no open idea card, so there is nothing to buy."
     # the real reason when money is what is missing (23 Nov 2026): never "no idea makes money" next to ideas that are expected to
-    waiting = sorted([x for x in cands if (x.get("edge") or 0) > 0 and "no cash" in str((x.get("held_back") or [""])[0])], key=lambda x: -x["edge"])
+    waiting = sorted([x for x in cands if (x.get("edge") or 0) > max(0, x.get("index_edge") or 0) and "no cash" in str((x.get("held_back") or [""])[0])], key=lambda x: -x["edge"])
     if waiting:
         return "No free cash ($%.2f), so nothing can be paid for today. Waiting for your next money (expected result after fees, an estimate): %s." % (
             float(ctx.get("free_cash") or 0), ", ".join("%s %+.1f%%" % (x["t"], 100 * x["edge"]) for x in waiting[:3]))
     parts = ["%s: %s" % (x["t"], reason(x)) for x in cands[:6]]
-    return "No idea is expected to make money after fees. " + "; ".join(parts) + "."
+    return "No idea's estimated gain after fees is above the S&P 500's. " + "; ".join(parts) + "."
 
 
 def plan_amount(usd, ctx, label=None):
@@ -1029,7 +1044,7 @@ def plan_amount(usd, ctx, label=None):
         if put < max(MIN_ORDER, x["limit"] if x["limit"] < 1000 else MIN_ORDER):
             continue
         a = buy_line(x, put, ctx, "the new money")
-        if a and a["expected_usd"] is not None and a["expected_usd"] > 0:
+        if a and wins(a):
             a["line"] += mix_note(x, ctx)
             acts.append(mark_tier(a, x))
             used.add(x.get("sector"))
@@ -1157,6 +1172,10 @@ def buy_one(t, usd, ctx, price=None):
     if (a.get("expected_usd") or 0) <= 0:
         h = hold_top("Do not buy %s now: the fees take its expected gain at this size (expected %s$%s after fees)." % (t, "+" if (a.get("expected_usd") or 0) >= 0 else "-", money(abs(a.get("expected_usd") or 0))), ctx)
         h["line"] = "HOLD: do not buy %s now. The fees take its expected gain at this size.%s" % (t, named)
+        return number([dict(h, ticker=t, evidence=x["evidence"], forecast=x["fc"])])
+    if not wins(a):
+        h = hold_top("Do not buy %s now: %s after fees at this size." % (t, BEHIND), ctx)
+        h["line"] = "HOLD: do not buy %s now. %s after fees at this size.%s" % (t, BEHIND[0].upper() + BEHIND[1:], named)
         return number([dict(h, ticker=t, evidence=x["evidence"], forecast=x["fc"])])
     mark_tier(a, x)
     a["line"] += named

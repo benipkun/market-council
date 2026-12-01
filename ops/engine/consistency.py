@@ -68,11 +68,15 @@ def check_conviction(root=None):
     # stocks only, in confirmed US dollars (Ben, 1 Dec 2026)
     quotes = (rj("state/decisions.json", {}) or {}).get("quotes")
     quotes = quotes if isinstance(quotes, dict) else {}
-    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) + (acts.get("monthly_answer") or []):
+    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) + (acts.get("monthly_answer") or []) + [
+            x for xs in (acts.get("sell_answers") or {}).values() for x in xs or []]:
         t = (a.get("buy") or {}).get("ticker") or a.get("ticker")
         if a.get("type") not in ("BUY", "SWAP") or not t:
             continue
         q = quotes.get(t)
+        e, i = a.get("expected_usd"), a.get("index_usd")
+        if e is None or i is None or not (e > 0 and e > i):
+            v.append("the action list buys %s, but its estimated gain is not above the S&P 500's" % t)
         if not PR.is_stock(t):
             v.append("the action list buys %s, which is a fund" % t)
         elif not isinstance(q, dict) or q.get("ccy") != "USD":
