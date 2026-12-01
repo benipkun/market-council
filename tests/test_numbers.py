@@ -406,6 +406,16 @@ class TrackRecord(unittest.TestCase):
         self.assertEqual(T.judge_checks(good, {}, "2027-06-01")[1], ["trend"])  # and proven the other way round
 
 
+class AllInDollars(dict):
+    """Test quotes: every made-up share has a confirmed US dollar price, and no newer price to compare with its ticket."""
+
+    def __bool__(self):
+        return True
+
+    def get(self, t, default=None):
+        return {"ccy": "USD", "kind": "stock", "px": None, "at": None}
+
+
 class Actions(unittest.TestCase):
     # a made-up book: a kept holding, a weak holding and one open idea paid for by selling the weak one
     def ctx(self, **kw):
@@ -420,7 +430,7 @@ class Actions(unittest.TestCase):
              "hold": A.holding_map(snap), "nav": 1200.0, "cash": 300.0, "limits": {"stock_cap": 0.3, "min_cash": 0.03},
              "keeps": {"KEEP": {"target": 80.0, "by": "2027-10-05", "chance_touch": 0.79}}, "holds": {}, "pf": {}, "fx": 330.0, "stale": [],
              "free_cash": 264.0, "monthly_huf": 120000.0, "monthly_usd": 363.64, "spy": 50.0, "today": datetime.date(2026, 10, 14), "index_mu": 0.0861,
-             "assume_proven": True}
+             "assume_proven": True, "quotes": AllInDollars()}
         c.update(kw)
         return c
 
@@ -441,10 +451,11 @@ class Actions(unittest.TestCase):
         self.assertEqual((a["type"], a.get("decision")), ("HOLD", True))
         self.assertIn("your decision", a["line"])
 
-    def test_new_money_goes_to_the_idea_then_the_index_fund(self):
+    def test_new_money_goes_to_the_idea_and_the_rest_stays_cash(self):
         acts = A.plan_amount(100000 / 330.0, self.ctx())                       # $303.03
-        self.assertEqual([(x["type"], x.get("ticker")) for x in acts], [("BUY", "NEW"), ("BUY", "SPY"), ("HOLD", None)])
-        self.assertEqual(acts[1]["shares"], 4.0)                                # $200.79 after the fee buys four $50 shares
+        self.assertEqual([(x["type"], x.get("ticker")) for x in acts], [("BUY", "NEW"), ("HOLD", None)])
+        self.assertAlmostEqual(acts[1]["usd"], 303.03 - acts[0]["usd"] - acts[0]["fees"], places=2)
+        self.assertIn("as cash", acts[1]["line"])
 
     def test_an_idea_that_makes_money_but_trails_the_index_is_a_labelled_buy(self):
         # a year-long plan: 40% take-profit (+16%) first, 30% stop (-8%) first gives +4.0%, below the index fund's 8.61%
@@ -453,15 +464,15 @@ class Actions(unittest.TestCase):
         c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.4
         acts, cands = A.today(c)
         self.assertEqual((acts[0]["type"], acts[0]["ticker"], acts[0]["tier"]), ("BUY", "NEW", 2))   # not a swap: no 1-year forecast shows it clearly better than OLD
-        self.assertIn("trails the index fund", acts[0]["flags"])
+        self.assertIn("trails the S&P 500", acts[0]["flags"])
         self.assertAlmostEqual(acts[0]["expected_usd"], 1.76, places=2)                            # 100 x 4% - 2 x $1.12
         c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.1                                       # 1.6% - 2.4%: loses money
         acts, cands = A.today(c)
-        # core first (10 Nov 2026): with no stock idea to buy, the free cash goes to the S&P 500 fund
-        self.assertEqual((acts[0]["type"], acts[0]["ticker"], acts[0].get("core")), ("BUY", "SPY", True))
+        # stocks only (1 Dec 2026): with no stock idea to buy, the free cash stays as cash
+        self.assertEqual((acts[0]["type"], acts[0].get("ticker")), ("HOLD", None))
 
     def year_ctx(self, **kw):
-        # NEW trails the index fund (tier 2); in a year the Forecaster's middle outcome is +8% for NEW and -10% for OLD
+        # NEW trails the S&P 500 (tier 2); in a year the Forecaster's middle outcome is +8% for NEW and -10% for OLD
         c = self.ctx(**kw)
         c["fct"]["NEW"]["h"]["by"]["due"] = "2027-10-14"
         c["fct"]["NEW"]["h"]["by"]["f"]["tp_first"]["p"] = 0.4
@@ -896,26 +907,6 @@ class PickFeedback(unittest.TestCase):
         self.assertNotIn("MO", fb)        # undone
 
 
-class SplitTickets(unittest.TestCase):
-    """Ben, 16 Nov 2026: the split plan becomes order tickets (shares, limit, fees) on the action list; UBER never sold."""
-
-    def test_plan_steps_become_tickets_and_uber_is_never_sold(self):
-        hold = {"MO": {"qty": 3.0, "price": 60.0, "cost": 200.0, "value": 180.0, "qty_known": True, "price_as_of": "x"},
-                "UBER": {"qty": 8.0, "price": 80.0, "cost": 700.0, "value": 640.0, "qty_known": True, "price_as_of": "x"}}
-        steps = [{"type": "SELL", "part": "stocks", "ticker": "UBER", "usd": 300.0, "fees": 1.0, "line": "x"},
-                 {"type": "SELL", "part": "stocks", "ticker": "MO", "usd": 120.0, "fees": 1.0, "line": "x"},
-                 {"type": "BUY", "part": "bonds", "ticker": "IEF", "usd": 250.0, "fees": 1.0, "line": "BUY $250 of IEF with new money"},
-                 {"type": "BUY", "part": "etfs", "ticker": "SPY", "usd": 118.0, "fees": 1.0, "line": "BUY $118 of SPY with the proceeds"}]
-        ctx = {"hold": hold, "keeps": {"UBER": {}}, "fx": 330.0, "spy": 600.0, "fund_px": {"IEF": 95.0, "SPY": None}, "alloc": {"plan": {"steps": steps}}}
-        tk, left = A.alloc_tickets(ctx, 300.0)
-        self.assertEqual([(a["type"], a["ticker"]) for a in tk], [("SELL", "MO"), ("BUY", "IEF"), ("BUY", "SPY")])
-        self.assertFalse(any(a["ticker"] == "UBER" for a in tk))
-        for a in tk:
-            self.assertTrue(a["shares"] > 0 and a["limit"] > 0 and a["fees"] >= 1.0, a)
-        self.assertEqual(tk[2]["pays_with"], "the sale proceeds above")
-        self.assertLess(left, 300.0 - 150)
-
-
 class Conviction(unittest.TestCase):
     """Ben's standing decision of 15 Nov 2026: UBER is his conviction holding; nothing may suggest selling or trimming it,
     and its result is never mixed into the system picks."""
@@ -1019,16 +1010,12 @@ class OneAnswer(unittest.TestCase):
         self.assertIn("unproven signal", f["lines"][0])
         self.assertNotIn("buy now", f["text"].lower())
 
-    def test_core_first_when_no_idea_qualifies(self):
-        c = self.ctx(assume_proven=False, split={"over": True, "text": "Stock ideas use 53% of the portfolio against a cap of 25%."})
+    def test_no_fund_is_bought_when_no_idea_qualifies(self):
+        c = self.ctx(assume_proven=False, free_cash=5000.0, cash=5000.0)
+        c["cards"] = []
         f = A.final_answer(A.today(c)[0])
-        self.assertIn("SPY, the S&P 500 fund (core first)", f["lines"][0])
-
-    def test_the_side_portion_cap_holds_back_stock_ideas(self):
-        c = self.ctx(split={"over": True, "text": "Stock ideas use 53% of the portfolio against a cap of 25%."})
-        v = A.verdicts_from(c)["SCORE:NEW"]
-        self.assertFalse(v["buy"])
-        self.assertIn("side portion", v["why"])
+        self.assertEqual((f["headline"], f["lines"]), ("DO NOTHING TODAY", []))
+        self.assertNotIn("fund", f["text"])
 
     def test_exit_before_entry(self):
         f = A.final_answer(A.today(self.ctx())[0])

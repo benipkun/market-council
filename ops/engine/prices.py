@@ -70,6 +70,17 @@ def fetch(url):
         return json.load(r)
 
 
+def share_kind(text):
+    """"stock" (a company's own share), "adr" (a foreign company's US listing), "fund", or None when it is none of these for
+    sure. Only the first two can become a ticket: a list of known funds would always miss some."""
+    t = str(text or "").strip().lower()
+    if re.search(r"fund|\betf\b|\betn\b|note|trust units?", t):
+        return "fund"
+    if "depositary" in t or re.search(r"\badr\b|\bads\b", t):
+        return "adr"
+    return "stock" if t.startswith(("common stock", "common share", "ordinary share", "class")) else None
+
+
 def read_cnbc(d):
     out = {}
     q = ((d.get("FormattedQuoteResult") or {}).get("FormattedQuote") or []) if isinstance(d, dict) else []
@@ -80,7 +91,8 @@ def read_cnbc(d):
         t = when(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", str(x.get("last_time") or "")))
         px = number(x.get("last"))
         if x.get("symbol") and px and t:
-            out[x["symbol"]] = {"px": px, "at": iso(t), "ccy": x.get("currencyCode"), "prev": number(x.get("previous_day_closing"))}
+            out[x["symbol"]] = {"px": px, "at": iso(t), "ccy": x.get("currencyCode"), "prev": number(x.get("previous_day_closing")),
+                                "kind": share_kind(x.get("subType"))}
     return out
 
 
@@ -116,7 +128,8 @@ def read_nasdaq(d):
     if not m or not px:
         return None
     # asked for as a US-listed stock: these are always priced in dollars
-    return {"px": px, "at": iso(new_york(datetime.datetime.strptime(" ".join(m.groups()), "%b %d, %Y %I:%M %p"))), "ccy": "USD"}
+    return {"px": px, "at": iso(new_york(datetime.datetime.strptime(" ".join(m.groups()), "%b %d, %Y %I:%M %p"))), "ccy": "USD",
+            "kind": share_kind(x.get("stockType"))}
 
 
 def sources(tickers, missing_only=False):

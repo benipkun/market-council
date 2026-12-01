@@ -57,6 +57,39 @@ def phi(z):
 
 
 # ---------------------------------------------------------------- answers written by the app
+def stocks_only(wanted):
+    """Ben, 1 Dec 2026: no card may suggest a bond, an ETF or another fund. A sale of a fund he holds may still be raised."""
+    import proof as PR
+    out = []
+    for w in wanted:
+        names = [w.get("ticker")] + [g.get("ticker") for g in w.get("legs") or []]
+        if w.get("kind") == "sell" or (w.get("key") not in ("CORE", "REBAL") and w.get("kind") != "rebalance" and all(PR.is_stock(t) for t in names if t)):
+            out.append(w)
+    return out
+
+
+def card_quotes(tickers, old, sources=None, now=None):
+    """The newest price, the currency and the kind of every share on an idea card, so a ticket is a confirmed company share
+    in US dollars and fits today's price. A known currency and kind are kept when no quote can be read; an old price never is."""
+    import prices as PX
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    tickers = sorted(set(t for t in tickers if t))
+    try:
+        c, n = (sources or PX.sources)(tickers, missing_only=True)
+    except Exception:
+        c, n = {}, {}
+    out = {}
+    for t in tickers:
+        q = c.get(t) or n.get(t)
+        was = (old or {}).get(t) if isinstance((old or {}).get(t), dict) else {}
+        if isinstance(q, dict) and q.get("ccy"):
+            u = PX.usable(q, now)
+            out[t] = {"ccy": q["ccy"], "kind": q.get("kind") or was.get("kind"), "px": u["px"] if u else None, "at": PX.iso(u["at"]) if u else None}
+        elif was.get("ccy"):
+            out[t] = {"ccy": was["ccy"], "kind": was.get("kind"), "px": None, "at": None}
+    return out
+
+
 def read_answers():
     try:
         names = sorted(os.listdir(os.path.join(E.ROOT, "answers")))
@@ -532,7 +565,7 @@ def doom_steps(pos, quant, lim, nav, uni, lab, conviction=()):
     eq = [p for p in pos if p["cls"] in ("Equity", "Equity fund")]
     total = sum(p["mv"] for p in eq)
     meta = uni.get("assets") or {}
-    safe = "%s (EU: %s) or %s (EU: %s)" % ("SHY", (meta.get("SHY") or {}).get("eu") or "short government bond fund", "BIL", (meta.get("BIL") or {}).get("eu") or "Treasury-bill fund")
+    safe = "US dollar cash"
     steps = {"Normal": {"keep": 1.0, "sell": [], "text": "Nothing to sell. Normal rules apply."},
              "Watch": {"keep": 1.0, "sell": [], "text": "Nothing to sell. No new purchases of single companies; timed plans into broad funds continue."}}
     for lv in ("Defensive", "Doomsday"):
@@ -562,7 +595,7 @@ def doom_steps(pos, quant, lim, nav, uni, lab, conviction=()):
         kept = sorted(set(s["t"] for s in sells) & set(conviction))
         sells = [s for s in sells if s["t"] not in conviction]
         steps[lv] = {"keep": KEEP[lv], "sell": sells, "total_usd": r2(sum(s["usd"] for s in sells)), "kept": kept,
-                     "text": "Bring shares and share funds down to %s of what they are now. Sell in this order; move the money into %s.%s" % (
+                     "text": "Bring your shares down to %s of what they are now. Sell in this order; keep the money as %s.%s" % (
                          pc(KEEP[lv]), safe, (" %s is your conviction holding, kept by your choice, and is not in this list." % " and ".join(kept)) if kept else "")}
     d = (lab or {}).get("doomsday") or {}
     return {"level": st.get("level"), "as_of": st.get("as_of"), "steps": steps, "safe": safe,
@@ -587,6 +620,8 @@ def timed_plans(answers, ledger, now, tranche):
         if a.get("kind") != "plan":
             continue
         t = txt(a.get("ticker"), 12).upper()
+        if len(stocks_only([{"ticker": t}])) == 0:
+            continue
         try:
             amt, times, start = float(a.get("usd")), int(a.get("times") or 1), day(a.get("start") or a["at"])
         except Exception:
@@ -1476,12 +1511,14 @@ def main():
     bought = set(x["ticker"] for x in trades if recent_buy([x], x["ticker"], now))
     spent = set(c["key"] for c in old if c.get("ticker") in bought and c["status"] in ("done", "withdrawn")
                 and (day(now) - day(str(c.get("done_at") or c.get("closed_at") or c["created"])[:10])).days < BOUGHT_DAYS)
-    wanted = [w for w in wanted if not (w.get("kind") == "idea" and w.get("key") in spent)]
+    wanted = stocks_only([w for w in wanted if not (w.get("kind") == "idea" and w.get("key") in spent)])
+    # the open cards too: the action list also reads the ones that are not raised again today
+    quotes = card_quotes([w.get("ticker") for w in wanted] + [c.get("ticker") for c in old if c.get("status") in ("open", "approved")], prev.get("quotes"))
     # one judge: an idea card asks for your yes only when today's action list would buy it; otherwise it says why not,
     # so the cards, the phone, the morning check and the action list never disagree
     try:
         import actions
-        verdict = actions.verdicts(wanted, keeps, lim, FEE_PCT, FEE_MIN, trust_log)
+        verdict = actions.verdicts(wanted, keeps, lim, FEE_PCT, FEE_MIN, trust_log, quotes)
     except Exception as e:
         verdict = {}
         print("actions: the cards were not judged (%s: %s)" % (type(e).__name__, str(e)[:120]))
@@ -1524,7 +1561,7 @@ def main():
                 x["title"] = "%s: not an action today" % x.get("ticker")
             x["title_plain"] = x["title"]
     reasons = {"RULE:*": "the entry signal was for one day only", "SCORE:*": "the share no longer passes five of the seven checks", "TEST:*": "the test is over",
-               "CORE": "part of the house core is now held, or the strategy changed"}
+               "CORE": "funds are no longer suggested (your decision of 1 Dec 2026)", "REBAL": "the fund plan ended (your decision of 1 Dec 2026)"}
     if keeps:
         reasons["REBAL"] = "you chose to keep " + ", ".join(sorted(keeps))
     cards = merge_cards(old, wanted, now, reasons, bought)
@@ -1570,9 +1607,9 @@ def main():
             hp[t]["keep"] = k
     pvol = (quant.get("portfolio") or {}).get("vol_1y")
     pmu = sum(p["w"] * (p.get("mu") or 0.0) for p in pos)
-    plans = timed_plans(answers, ledger, now, tranche)
+    plans = timed_plans(answers, ledger, now, None)          # the timed fund plan ended with "stocks only"
     out = {"as_of": now, "profile": {"label": prof.get("label"), "level": prof.get("risk_level"), "max_loss_pct": prof.get("max_loss_pct"), "limits": lim},
-           "cards": cards, "screen": rows, "shorts": shorts, "rebalance": plan, "plans": plans, "holds": hp, "keeps": keeps, "trust_log": trust_log, "trust_summary": TR.summary(trust_log),
+           "cards": cards, "screen": rows, "shorts": shorts, "quotes": quotes, "rebalance": None, "plans": plans, "holds": hp, "keeps": keeps, "trust_log": trust_log, "trust_summary": TR.summary(trust_log),
            "portfolio_range": {"months": 12, "low": r2(math.exp((pmu - pvol * pvol / 2) - Z80 * pvol) - 1, 4), "mid": r2(math.exp(pmu - pvol * pvol / 2) - 1, 4),
                                "high": r2(math.exp((pmu - pvol * pvol / 2) + Z80 * pvol) - 1, 4), "mu": r2(pmu, 4), "vol": pvol} if pvol else None,
            "goal": goal(E.rj("state/plan.json", {}), nav, E.rj("state/fx.json", {}), pvol, pmu, now, E.rj("state/contribution.json", {})),
@@ -1617,13 +1654,6 @@ def main():
         partners.run(now)
     except Exception as e:
         print("partners: the statement was not written (%s: %s)" % (type(e).__name__, str(e)[:120]))
-    # the target split (16 Nov 2026): actual vs target, the outcome ranges, the plan and the drift alert
-    try:
-        import allocation
-        al = allocation.run(closes=E.read_cache)
-        print("allocation: actual %s, target %s" % (al["actual"]["pct"], (al.get("target") or {}) and "/".join(str(al["target"][k]) for k in allocation.PARTS) or "not set"))
-    except Exception as e:
-        print("allocation: not written (%s: %s)" % (type(e).__name__, str(e)[:120]))
     # the action list: the cards, the Forecaster, the fees and the cash turned into numbered BUY / SELL / SWAP / HOLD lines
     try:
         import actions

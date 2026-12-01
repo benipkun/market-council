@@ -155,7 +155,7 @@ return M.blk("WHERE IDEAS STOPPED",M.tag(d.as_of,14),'<details class="p3d"><summ
 /* ---------- ideas you back (1 Dec 2026): never sold for another idea until a date; every safety rule still applies ---------- */
 function trustBlock(t){var d=D();if(!d||!d.holds||!d.holds[t]||(d.keeps&&d.keeps[t]))return "";
 var today=new Date().toISOString().slice(0,10),mine=(d.trust_log||[]).filter(function(r){return r.ticker===t;}),k=mine.filter(function(r){return r.status==="active"&&today<r.until;})[0];
-var rule="Until that date the app does not sell "+esc(t)+" to pay for another idea or to reach your target split. Your maximum-loss rule, its take-profit, the forecasts and all sizes stay the same.";
+var rule="Until that date the app does not sell "+esc(t)+" to pay for another idea. Your maximum-loss rule, its take-profit, the forecasts and all sizes stay the same.";
 function score(r){return r.move==null?"not scored yet (a price is missing)":sg(r.move,1)+" against "+sg(r.fund_move,1)+" for the S&P 500 fund, "+esc(M.sd(r.scored_from))+" to "+esc(M.sd(r.scored_to));}
 var body=k?'<div class="q me"><b>You back '+esc(t)+' until '+esc(dl(k.until))+'.</b>'+(k.note?" Your idea: "+esc(k.note)+".":"")+'</div>'+M.kv("Since you backed it",score(k))+'<div class="src">'+rule+'</div>'+
 '<div class="gap"><button class="btn sm" data-p3="tstop" data-id="'+esc(k.id)+'">Stop backing it</button></div>':
