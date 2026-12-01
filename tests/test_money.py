@@ -1812,6 +1812,55 @@ class ClosingPricesCanBeRead(unittest.TestCase):
             prices.fetch = old
 
 
+class AnOutageIsNeverHidden(unittest.TestCase):
+    # 20 Nov to 1 Dec 2026: 88 checks read no price and said "nothing changed", and the health check took that for a working pipeline
+    def dates(self, own, ch):
+        import health as H
+        return H.read_dates({"digests/latest.json": {"as_of": own}, "state/changes.json": ch})
+
+    def stale(self, own, ch, now):
+        import health as H
+        d, n = self.dates(own, ch), datetime.datetime.fromisoformat(now + "+00:00")
+        return sorted(x["id"] for x in H.DATA if x["id"] in ("pipeline", "research", "market") and H.judge_data(x, d[x["id"]], n)["stale"])
+
+    def ch(self, at, read=10, wanted=10, changed=False):
+        return {"as_of": at, "changed": changed, "checked": ["T%d" % n for n in range(read)], "wanted": wanted}
+
+    def test_a_blind_check_never_counts_as_a_working_pipeline(self):
+        own, at = "2026-11-23T06:20:00Z", "2026-11-23T15:00:00Z"
+        for blind in (self.ch(at, 0), self.ch(at, 4), dict(self.ch(at), checked=None), dict(self.ch(at), checked="damaged"), {"as_of": at, "changed": False, "checked": []}, {}, None, "x"):
+            self.assertEqual(self.dates(own, blind)["pipeline"], own, blind)
+            self.assertEqual(self.stale(own, blind, "2026-11-23T15:30:00"), ["market", "pipeline"], blind)
+
+    def test_a_real_nothing_changed_still_saves_credits_without_an_alert(self):
+        own, at = "2026-12-02T06:20:00Z", "2026-12-02T15:00:00Z"
+        for ok in (self.ch(at), self.ch(at, 5), {"as_of": at, "changed": False, "checked": ["A"]}):       # the last one is an older file without "wanted"
+            self.assertEqual(self.dates(own, ok)["pipeline"], at)
+            self.assertEqual(self.stale(own, ok, "2026-12-02T15:30:00"), [])
+
+    def test_a_day_without_research_is_reported_even_when_nothing_changed(self):
+        at = "2026-12-03T15:00:00Z"
+        self.assertEqual(self.stale("2026-12-02T06:20:00Z", self.ch(at), "2026-12-03T15:30:00"), ["research"])
+        self.assertEqual(self.stale("2026-12-03T06:20:00Z", self.ch(at), "2026-12-03T15:30:00"), [])
+        # Monday morning: the weekend does not count
+        self.assertEqual(self.stale("2026-12-04T20:20:00Z", self.ch("2026-12-07T08:20:00Z"), "2026-12-07T08:30:00"), [])
+
+    def test_a_change_that_was_not_followed_by_research_is_still_late(self):
+        self.assertEqual(self.stale("2026-12-02T06:20:00Z", self.ch("2026-12-02T15:00:00Z", changed=True), "2026-12-02T15:30:00"), ["pipeline"])
+
+    def test_the_alert_says_what_is_wrong_and_the_job_uses_these_rules(self):
+        import changes
+        import health as H
+        item = next(x for x in H.DATA if x["id"] == "market")
+        note = H.judge_data(item, None, datetime.datetime(2026, 12, 2, 15, 0, tzinfo=datetime.timezone.utc))["note"]
+        self.assertIn("could not read enough prices", note)
+        self.assertFalse(H.judge_data(item, None, datetime.datetime(2026, 12, 5, 15, 0, tzinfo=datetime.timezone.utc))["stale"])      # a Saturday
+        with open(os.path.join(HERE, "..", "ops", "health.py"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"dates = read_dates[(]")
+        with open(changes.__file__, encoding="utf-8") as f:
+            self.assertIn('"wanted": wanted', f.read())
+
+
 class ChangeCheckIsNeverBlind(unittest.TestCase):
     # from 23 Nov to 1 Dec 2026 no price could be read, and "could not check" was saved as "nothing changed", so the pipeline skipped
     def test_no_readable_price_counts_as_a_change(self):
