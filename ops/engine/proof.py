@@ -13,6 +13,17 @@ import re
 PAPER_MIN = 20          # paper ideas at the three-month mark before a signal may raise real-money cards
 MARK = "3m"
 SIDE_CAP = 0.45         # stock ideas may take at most this share of the portfolio (outside the core and the conviction bet); Ben raised it from 25% on 17 Nov 2026
+# Ben, 1 Dec 2026: "no bonds, no ETFs. It's out of the thinking." These can never become an idea or a ticket. The S&P 500
+# stays only as the yardstick for results. A fund missing here is still stopped by its asset class (is_stock).
+FUNDS = ("SHY", "IEF", "TLT", "LQD", "TIP", "BIL", "BNDX", "BND", "AGG", "VGIT", "IEI", "GOVT", "VCIT", "IBTA", "AGGG", "VAGF", "HYG", "SHV", "SGOV",
+         "SPY", "VOO", "IVV", "SPLG", "CSPX", "VUSA", "SXR8", "VUAA", "SPY5", "IUSA", "VEA", "VWO", "XLP", "XLU", "XLV", "XLK", "XLF", "XLE", "XLY", "XLI",
+         "XLB", "XLC", "XLRE", "GLD", "IAU", "SLV", "QQQ", "VT", "VTI", "IWDA", "VWCE", "EFA", "EEM", "IWM", "DIA", "ARKK", "USO", "DBC", "VNQ", "SCHD", "VIG", "VYM")
+
+
+def is_stock(t, cls=None):
+    return bool(t) and str(t).upper() not in FUNDS and str(cls or "Equity") == "Equity"
+
+
 INDEX = ("SPY", "VOO", "IVV", "SPLG", "CSPX", "VUSA", "SXR8", "SPY5", "IUSA", "VUAA")
 NAMES = {"SCORE": "Seven-check scorecard (5 or more of 7)", "VALUE": "Price under our fair value",
          "rule:pullback": "Pullback in an uptrend", "rule:dip": "Buy the dip", "rule:breakout": "Breakout", "rule:three_down": "Three down days"}

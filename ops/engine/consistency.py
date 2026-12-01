@@ -14,6 +14,7 @@ import os
 import re
 import sys
 
+import proof as PR
 import trust as TR
 
 ROOT = os.environ.get("MC_ROOT", ".")
@@ -64,6 +65,18 @@ def check_conviction(root=None):
         if a.get("type") in ("SELL", "SWAP") and (a.get("ticker") in keeps or (a.get("sell") or {}).get("ticker") in keeps):
             v.append("the action list sells %s, a conviction holding" % (a.get("ticker") or (a.get("sell") or {}).get("ticker")))
         conviction_scan(a.get("line"), keeps, "the action list", v)
+    # stocks only, in confirmed US dollars (Ben, 1 Dec 2026)
+    quotes = (rj("state/decisions.json", {}) or {}).get("quotes")
+    quotes = quotes if isinstance(quotes, dict) else {}
+    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) + (acts.get("monthly_answer") or []):
+        t = (a.get("buy") or {}).get("ticker") or a.get("ticker")
+        if a.get("type") not in ("BUY", "SWAP") or not t:
+            continue
+        q = quotes.get(t)
+        if not PR.is_stock(t):
+            v.append("the action list buys %s, which is a fund" % t)
+        elif not isinstance(q, dict) or q.get("ccy") != "USD":
+            v.append("the action list buys %s, but its price in US dollars is not confirmed" % t)
     # an idea Ben backs (1 Dec 2026) is never sold for another idea or for the target split; the safety rules may still sell it
     trusted = TR.active(rj("state/decisions.json", {}) or {}, datetime.datetime.now(datetime.timezone.utc).date())
     for a in (acts.get("actions") or []) + (acts.get("swap_options") or []):

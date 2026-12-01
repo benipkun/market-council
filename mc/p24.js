@@ -1,8 +1,7 @@
-/* Market Council add-on 24 (16 Nov 2026): QUANT LAB under RESEARCH, SYSTEM > SETTINGS, and four ways into the target split.
+/* Market Council add-on 24 (16 Nov 2026): QUANT LAB under RESEARCH, and SYSTEM > SETTINGS.
    QUANT LAB: every number tool, inputs at the top, a Run button, the result below. A run is saved as answers/qlab-*.json;
    the engine job on GitHub Actions runs ops/engine/qlab.py (plain code, no Claude credits) and saves state/qlab/runs/<id>.json,
-   listed in state/qlab/index.json. A result can be sent to the decision engine as a note; it never places or changes an order.
-   Target split: a button at the top of PORTFOLIO, a tap on the TODAY bar, SYSTEM > SETTINGS, and "change my split" in Ask the Council. */
+   listed in state/qlab/index.json. A result can be sent to the decision engine as a note; it never places or changes an order. */
 (function(){
 "use strict";
 var M=window.MCX,MC=window.MC;if(!M||!MC)return;var esc=MC.esc,$=MC.$,DOT=" "+String.fromCharCode(183)+" ",ARROW=String.fromCharCode(8594);
@@ -17,10 +16,10 @@ var T=[
   f:[["ticker","Ticker","UBER"],["series","Outside series",SER[0],SER]]},
  {id:"history",n:"3",name:"History check",what:"Past periods that looked like today, and what happened next.",before:"Built before: pattern matches inside the nightly back-checks. New: any ticker, on request.",
   f:[["ticker","Ticker","SPY"],["matches","Matches","30"]]},
- {id:"montecarlo",n:"4",name:"Monte Carlo",what:"Outcome range for a position, or for the whole portfolio under any target split.",before:"Built before: nightly ranges for holdings and the target split preview. New: any position or split, on request.",
-  f:[["what","For","position",["position","portfolio"]],["ticker","Ticker (position)","UBER"],["amount","Amount $","1000"],["years","Years","1"],["stocks","STOCKS % (portfolio)","40"],["bonds","BONDS %","10"],["etfs","ETFs %","50"]]},
- {id:"doomsday",n:"5",name:"Doomsday back-test",what:"The worst falls of the S&P 500 fund, with and without the protocol.",before:"Built before: nightly from 2000. New: choose the start year and the safe asset.",
-  f:[["from_year","From year","2000"],["safe","Safe asset","SHY",["SHY","cash"]]]},
+ {id:"montecarlo",n:"4",name:"Monte Carlo",what:"Outcome range for a position.",before:"Built before: nightly ranges for holdings. New: any position, on request.",
+  f:[["ticker","Ticker","UBER"],["amount","Amount $","1000"],["years","Years","1"]]},
+ {id:"doomsday",n:"5",name:"Doomsday back-test",what:"The worst falls of the S&P 500 fund, with and without the protocol.",before:"Built before: nightly from 2000. New: choose the start year.",
+  f:[["from_year","From year","2000"],["safe","Safe asset","cash",["cash"]]]},
  {id:"options",n:"6",name:"Options calculator",what:"Price and Greeks. For learning only: your broker has no options.",before:"Built before: nightly on your holdings. New: any strike, days and volatility.",
   f:[["ticker","Ticker (or leave empty)","UBER"],["price","Share price $ (empty = last close)",""],["strike","Strike $ (empty = at the money)",""],["days","Days","30"],["vol","Volatility % (empty = last 12 months)",""],["type","Type","call",["call","put"]]]},
  {id:"pairs",n:"7",name:"Pairs finder and backtester",what:"Shares that move together; the pair rule tested on years the fit never saw.",before:"Built before: nightly within sectors. New: your own list (2 = one pair, more = finder).",
@@ -62,15 +61,9 @@ if(el.__h!==h){var ae=document.activeElement,k=ae&&ae.getAttribute&&ae.getAttrib
 [].forEach.call(el.querySelectorAll("[data-p24i]"),function(i){vals[i.getAttribute("data-p24i")]=i.value;});
 el.innerHTML=h;el.__h=h;[].forEach.call(el.querySelectorAll("[data-p24i]"),function(i){var v=vals[i.getAttribute("data-p24i")];if(v!=null)i.value=v;});
 if(k){var e=el.querySelector('[data-p24i="'+k+'"]');if(e)e.focus();}}}
-function paintSettings(){var el=$("v-settings");if(!el)return;var a=M.X.alloc||{},t=a.target;
-var h='<div class="hd"><h2>SETTINGS</h2></div>'+M.blk("TARGET SPLIT",'<span class="stg '+(t?"live":"paper")+'">'+(t?"SET "+t.stocks+"/"+t.bonds+"/"+t.etfs:"NOT SET")+'</span>',
-'<div class="src" style="white-space:normal">Your target for STOCKS, BONDS and ETFs, the tolerance band and whether sales may be suggested.</div><button class="btn" data-p24="split">Open the target split '+ARROW+'</button>',"")+
-M.blk("RISK PROFILE","",'<div class="src">Level, horizon, maximum loss, short selling.</div><button class="btn sm" data-tab="system">Open under SYSTEM > STATUS '+ARROW+'</button>',"");
+function paintSettings(){var el=$("v-settings");if(!el)return;
+var h='<div class="hd"><h2>SETTINGS</h2></div>'+M.blk("RISK PROFILE","",'<div class="src">Level, horizon, maximum loss, short selling.</div><button class="btn sm" data-tab="system">Open under SYSTEM > STATUS '+ARROW+'</button>',"");
 if(el.__h!==h){el.innerHTML=h;el.__h=h;}}
-function topButtons(){["v-map","v-portfolio"].forEach(function(v){var el=$(v);if(!el||el.querySelector(".p24top"))return;var d=document.createElement("div");d.className="p24top";
-d.innerHTML='<button class="btn sm" data-p24="split">Target split '+ARROW+'</button>';el.insertBefore(d,el.firstChild);});}
-function openSplit(){MC.show("portfolio");var n=0;(function go(){var b=$("p23-port");if(b){b.scrollIntoView({block:"start"});return;}if(++n<30)setTimeout(go,100);})();}
-M.openSplit=openSplit;
 function token(){return MC.store(MC.K.tok);}
 function put(id,obj,msg){return fetch(API+"/contents/answers/"+id+".json",{method:"PUT",headers:{"Authorization":"Bearer "+token(),"Accept":"application/vnd.github+json","Content-Type":"application/json"},body:JSON.stringify({message:msg,content:btoa(unescape(encodeURIComponent(JSON.stringify(obj))))})});}
 function stamp(){return new Date().toISOString().replace(/[-:]/g,"").slice(0,15)+"Z";}
@@ -82,15 +75,9 @@ note[id]=r.ok?"Queued. The engine runs it within a few minutes; this page checks
 function sendRun(id){if(!token()){MC.toast("Add your token in the Log tab first.",true);return;}var sid="qlab-send-"+stamp();
 put(sid,{kind:"qlab_send",run:id,at:new Date().toISOString().slice(0,19)+"Z"},"Market Council: quant lab result to the engine").then(function(r){MC.toast(r.ok?"Sent. It appears as a note on the action list after the next engine pass; no order changes.":"Could not be sent ("+r.status+").",!r.ok);});}
 document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-p24],[data-p24r],[data-p24s],[data-p24o]");if(!b)return;
-if(b.getAttribute("data-p24")==="split"){e.preventDefault();openSplit();return;}
 var r=b.getAttribute("data-p24r");if(r){runTool(r);return;}var s=b.getAttribute("data-p24s");if(s){sendRun(s);return;}
 var o=b.getAttribute("data-p24o");if(o){e.preventDefault();var p=o.split("|");open[p[0]]=p[1];paint();}});
-/* "change my split" (or "target split", "set my split"...) in Ask the Council opens the setting instead of sending a question */
-var SPLIT=/\b(change|set|edit|adjust|update|open|show)\b[^.?!]{0,20}\b(my\s+)?(target\s+)?(split|allocation|distribution)\b|^\s*target split\s*$/i;
-function intercept(id){var i=$(id);if(!i||!SPLIT.test(i.value||""))return false;i.value="";openSplit();MC.toast("Here is your target split.");return true;}
-document.addEventListener("keydown",function(e){if(e.key!=="Enter"||e.shiftKey)return;var id=e.target&&e.target.id;if((id==="cmd-in"||id==="chat-in")&&intercept(id)){e.preventDefault();e.stopImmediatePropagation();}},true);
-document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest('[data-mc="cmd-go"],#chat-send');if(!b)return;if(intercept(b.id==="chat-send"?"chat-in":"cmd-in")){e.preventDefault();e.stopImmediatePropagation();}},true);
-function paint(){try{paintLab();}catch(x){}try{paintSettings();}catch(x){}topButtons();}
+function paint(){try{paintLab();}catch(x){}try{paintSettings();}catch(x){}}
 var prevRender=M.render;M.render=function(){if(prevRender)prevRender.apply(this,arguments);paint();};
 var prevShow=MC.onShow;MC.onShow=function(t){if(prevShow)prevShow(t);paint();if(t==="qlab"||t==="settings")M.reload();};
 MC.hooks.push(paint);

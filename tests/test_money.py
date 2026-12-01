@@ -686,13 +686,6 @@ class TrustedIdeas(unittest.TestCase):
         pick = lambda c: [(x["t"], x["cap"], x["forecast"] if "forecast" in x else None) for x in A.candidates(c)]
         self.assertEqual(pick(a), pick(b))
 
-    def test_a_target_split_sale_leaves_it_out(self):
-        c = ctx()
-        c["alloc"] = {"plan": {"steps": [{"type": "SELL", "ticker": "OLD", "usd": 100.0, "part": "stocks"}]}}
-        self.assertTrue(any(a["type"] == "SELL" for a in A.alloc_tickets(c, 0.0)[0]))
-        c["trusted"] = self.trusted()
-        self.assertFalse(any(a["type"] == "SELL" for a in A.alloc_tickets(c, 0.0)[0]))
-
     def test_the_check_catches_a_swap_out_of_a_trusted_holding(self):
         d = tempfile.mkdtemp()
         try:
@@ -1251,6 +1244,103 @@ class LivePrices(unittest.TestCase):
             self.assertEqual(prices.quote("NEW", now=self.NOW), (None, None))
         finally:
             prices.sources = old
+
+
+class StocksOnlyInDollars(unittest.TestCase):
+    # Ben, 1 Dec 2026: "no bonds, no ETFs. It's out of the thinking" and "I do not hold euros ... only USD"
+    def q(self, px=100.0, ccy="USD", **kw):
+        return {"NEW": dict({"px": px, "at": "2026-12-01T19:00:00Z", "ccy": ccy}, **kw)}
+
+    def buys(self, acts):
+        return [A.act_ticker(a) for a in acts if a["type"] in ("BUY", "SWAP")]
+
+    def test_spare_cash_stays_cash(self):
+        c = ctx(free_cash=5000.0, cash=5000.0, cards=[], alloc={"plan": {"steps": [{"type": "BUY", "ticker": "IEF", "usd": 400.0, "part": "bonds", "line": "x"},
+                                                                                    {"type": "SELL", "ticker": "OLD", "usd": 100.0, "part": "stocks"}]}}, fund_px={"IEF": 90.0, "SPY": 50.0})
+        acts, _ = A.today(c)
+        self.assertEqual([a for a in acts if a["type"] in ("BUY", "SELL", "SWAP")], [])
+        self.assertNotRegex(json.dumps(acts), r"core first|goes to the S&P|IEF")
+
+    def test_money_no_idea_uses_is_held_as_cash(self):
+        for cards in ([], ctx()["cards"]):
+            acts = A.plan_amount(5000.0, ctx(cards=cards))
+            self.assertNotIn("SPY", self.buys(acts))
+            self.assertTrue(any(a["type"] == "HOLD" and "cash" in a["line"] for a in acts))
+
+    def test_a_fund_is_never_an_idea(self):
+        for t in ("SPY", "IEF", "VEA", "QQQ", "GLD", "SXR8"):
+            c = ctx()
+            c["cards"][0]["ticker"] = t
+            c["fct"][t] = c["fct"]["NEW"]
+            c["quotes"] = {t: self.q()["NEW"]}
+            self.assertEqual(self.buys(A.today(c)[0]), [], t)
+        c = ctx(quotes=self.q(), asset_class={"NEW": "Bond fund"})
+        self.assertEqual(self.buys(A.today(c)[0]), [])
+
+    def test_only_a_confirmed_dollar_price_becomes_a_ticket(self):
+        self.assertEqual(self.buys(A.today(ctx(quotes=self.q()))[0]), ["NEW"])
+        for quotes in ({}, self.q(ccy="EUR"), self.q(ccy=None), {"NEW": "damaged"}, self.q(ccy="usd ")):
+            acts, cands = A.today(ctx(quotes=quotes))
+            self.assertEqual(self.buys(acts), [], quotes)
+            self.assertIn("US dollars", " ".join(cands[0]["held_back"]))
+
+    def test_a_price_that_left_the_ticket_behind_is_no_ticket(self):
+        for px, ok in ((100.9, True), (101.1, False), (93.0, True), (92.0, False), (91.0, False)):      # limit $100, maximum-loss level $92
+            self.assertEqual(self.buys(A.today(ctx(quotes=self.q(px)))[0]), ["NEW"] if ok else [], px)
+        acts, cands = A.today(ctx(quotes=self.q(None)))                      # the currency is known, but there is no new price
+        self.assertEqual((self.buys(acts), "not checked" in " ".join(cands[0]["flags"])), (["NEW"], True))
+
+    def test_every_ticket_says_to_check_for_dollars(self):
+        acts, _ = A.today(ctx(quotes=self.q()))
+        for text in (acts[0]["line"], A.final_answer(acts)["lines"][0]):
+            self.assertIn("only if Revolut shows USD", text)
+
+    def test_the_old_split_cannot_limit_or_change_a_ticket(self):
+        base = A.today(ctx(quotes=self.q()))[0][0]
+        for sp in ({"over": True, "side_share": 1.0, "side_cap": 0.45, "side_room_usd": 0.0}, {"over": False, "side_room_usd": 30.0}):
+            self.assertEqual(A.today(ctx(quotes=self.q(), split=sp))[0][0]["line"], base["line"])
+        with open(os.path.join(HERE, "..", "ops", "engine", "actions.py"), encoding="utf-8") as f:
+            self.assertNotIn("state/allocation.json", f.read())
+
+    def test_the_desk_raises_no_fund_card_and_judges_with_the_same_quotes(self):
+        import decide as D
+        self.assertEqual(D.stocks_only([{"key": "CORE"}, {"key": "REBAL", "kind": "rebalance"}, {"key": "SCORE:NEW", "ticker": "NEW"}, {"key": "BUY:SPY", "ticker": "SPY"},
+                                        {"key": "X", "ticker": "NEW", "legs": [{"ticker": "IEF"}]}, {"key": "SELL:SPY", "kind": "sell", "ticker": "SPY"}]),
+                         [{"key": "SCORE:NEW", "ticker": "NEW"}, {"key": "SELL:SPY", "kind": "sell", "ticker": "SPY"}])
+        with open(os.path.join(HERE, "..", "ops", "engine", "decide.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertRegex(src, r"actions[.]verdicts[(]wanted.*quotes")
+        self.assertNotIn("allocation.run", src)
+
+    def test_the_currency_is_remembered_but_an_old_price_is_not(self):
+        import decide as D
+        old = {"NEW": {"px": 90.0, "at": "2026-11-30T19:00:00Z", "ccy": "USD"}, "EUR1": {"px": 1.0, "ccy": "EUR"}}
+        got = D.card_quotes(["NEW", "TWO", "EUR1"], old, lambda ts, missing_only=False: ({"TWO": {"px": 5.0, "at": "2026-12-01T19:00:00Z", "ccy": "EUR"}}, {}),
+                            datetime.datetime(2026, 12, 1, 19, 5, tzinfo=datetime.timezone.utc))
+        self.assertEqual((got["NEW"]["ccy"], got["NEW"]["px"], got["TWO"]["ccy"], got["EUR1"]["ccy"]), ("USD", None, "EUR", "EUR"))
+
+    def test_the_check_catches_a_fund_or_an_unconfirmed_currency(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "state"))
+
+            def bad(act, quotes):
+                with open(os.path.join(d, "state", "decisions.json"), "w") as f:
+                    json.dump({"cards": [], "keeps": {}, "quotes": quotes}, f)
+                with open(os.path.join(d, "state", "actions.json"), "w") as f:
+                    json.dump({"actions": [act]}, f)
+                return " ".join(C.check_conviction(d))
+            self.assertIn("a fund", bad({"type": "BUY", "ticker": "SPY"}, {"SPY": {"ccy": "USD"}}))
+            self.assertIn("US dollars", bad({"type": "SWAP", "ticker": "NEW", "sell": {"ticker": "OLD"}, "buy": {"ticker": "NEW"}}, {"NEW": {"ccy": "EUR"}}))
+            self.assertEqual(bad({"type": "BUY", "ticker": "NEW"}, {"NEW": {"ccy": "USD"}}), "")
+            self.assertEqual(bad({"type": "SELL", "ticker": "SPY"}, {}), "")
+        finally:
+            C.ROOT = "."
+            shutil.rmtree(d)
+
+    def test_the_target_split_screen_is_gone(self):
+        with open(os.path.join(HERE, "..", "mc", "modules.json"), encoding="utf-8") as f:
+            self.assertNotIn("p23.js", f.read())
 
 
 def job_file_faults(text):

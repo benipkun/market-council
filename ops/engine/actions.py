@@ -171,6 +171,23 @@ def largest_after(hold, nav, add_t=None, add_usd=0.0, drop_t=None, extra_cash=0.
     return {"t": t, "share": r2(vals[t] / tot, 4)}
 
 
+def dollar_check(q, limit, stop):
+    """Why this share cannot be a ticket now, or None. Ben holds US dollars only (1 Dec 2026), so the currency must be confirmed
+    by a quote; and when its newest price has left the ticket behind, the ticket's numbers no longer fit."""
+    if not isinstance(q, dict) or q.get("ccy") != "USD":
+        return "its price in US dollars is not confirmed"
+    px = q.get("px")
+    if isinstance(px, (int, float)) and px > 0:
+        if px > limit * 1.01:
+            return "its newest price ($%.2f) is more than 1%% above the limit ($%.2f)" % (px, limit)
+        if stop and px <= float(stop):
+            return "its newest price ($%.2f) is at or below the ticket's maximum-loss level ($%.2f)" % (px, float(stop))
+    return None
+
+
+USD_NOTE = "Priced in US dollars: order it only if Revolut shows USD."
+
+
 def candidates(ctx):
     # every open idea card as a candidate, with its numbers per dollar and the reasons it may be held back
     out = []
@@ -181,6 +198,8 @@ def candidates(ctx):
         if c.get("kind") not in ("idea", "buy") or c.get("status") not in ("open", "approved") or not c.get("ticker") or c["ticker"] == "portfolio":
             continue
         t = c["ticker"]
+        if not PR.is_stock(t, (ctx.get("asset_class") or {}).get(t)):          # stocks only (Ben, 1 Dec 2026)
+            continue
         o = ((c.get("orders") or [{}])[0] or {}) if c.get("kind") == "buy" else {}
         limit = float((c.get("cost") or {}).get("limit") or ((c.get("legs") or [{}])[0].get("limit")) or c.get("entry") or o.get("limit") or 0)
         if not limit:
@@ -200,6 +219,12 @@ def candidates(ctx):
         room = float(lim.get("stock_cap") or 0.3) * nav - (hold.get(t) or {}).get("value", 0.0)
         cap = max(0.0, min(cap, room)) if cap else max(0.0, room)
         held_back, flags, disagree = [], [], []
+        dq = (ctx.get("quotes") or {}).get(t)
+        why_not = dollar_check(dq, limit, stop)
+        if why_not:
+            held_back.append(why_not)
+        elif not dq.get("px"):
+            flags.append("latest price not checked")
         if fc and fc.get("unproven_live"):
             flags.append("forecaster unproven live")
         if c.get("greyed") and not str(c.get("grey_reason") or "").startswith("PAPER ONLY"):   # the paper gate ended 15 Nov 2026
@@ -284,8 +309,8 @@ def mark_tier(a, x):
     # tier 1 beats the index fund; tier 2 makes money but trails it, and says so on the line
     a["tier"] = 1 if (tier(x) == 1 and (a.get("expected_usd") or 0) > (a.get("index_usd") or 0)) else 2
     if a["tier"] == 2:
-        a["flags"].append("trails the index fund")
-        a["line"] += " Makes money but trails the index fund: expected %s$%s against %s$%s for the same money in the index fund." % (
+        a["flags"].append("trails the S&P 500")
+        a["line"] += " Makes money but trails the S&P 500: expected %s$%s against %s$%s over the same time in the S&P 500 (a comparison only)." % (
             "+" if (a.get("expected_usd") or 0) >= 0 else "-", money(abs(a.get("expected_usd") or 0)), "+" if (a.get("index_usd") or 0) >= 0 else "-", money(abs(a.get("index_usd") or 0)))
     return a
 
@@ -334,6 +359,7 @@ def buy_line(x, usd, ctx, pays):
     if not float(sh).is_integer():
         a["flags"].append("fraction of a share")
         a["line"] += " " + FRACTION
+    a["line"] += " " + USD_NOTE
     a["head"] = "Buy %s %s at up to $%.2f ($%s)" % (fmt_sh(sh), x["t"], x["limit"], money(cost))
     return a
 
@@ -450,6 +476,7 @@ def swap_for(x, s, ctx, why):
         "+" if net >= 0 else "-", money(abs(net)), a["fees"])
     if not float(b["shares"]).is_integer():
         a["line"] += " " + FRACTION       # board cycle 1 (Rita): the swap line had dropped this note
+    a["line"] += " " + USD_NOTE
     a["head"] = "Sell %s %s, buy %s %s with the money" % (fmt_sh(sn["shares"]), s, fmt_sh(b["shares"]), x["t"])
     return a
 
@@ -564,17 +591,6 @@ def build_ctx(dec=None):
     back = rj("state/backcheck.json", {}) or {}
     CONVICTION.clear()
     CONVICTION.update((dec.get("keeps") or {}).keys())
-    split = PR.split(snap, dec.get("keeps") or {}, (lim or {}).get("side_cap"))
-    # Ben's target split (16 Nov 2026) replaces the 45% cap (25% until 17 Nov 2026) once he has saved one: STOCKS may grow up to target + band,
-    # and new money goes to the part furthest below target
-    alloc = rj("state/allocation.json", {}) or {}
-    if alloc.get("target") and alloc.get("actual"):
-        tg, ac = alloc["target"], alloc["actual"]
-        tot = float(ac.get("invested") or 0) + float(ac.get("cash") or 0)
-        cap = (tg["stocks"] + float(tg.get("band") or 5)) / 100.0
-        split = dict(split, side_cap=tg["stocks"] / 100.0, over=ac["pct"]["stocks"] > tg["stocks"] + float(tg.get("band") or 5),
-                     side_share=ac["pct"]["stocks"] / 100.0, side_room_usd=round(max(0.0, cap * tot - float(ac["usd"]["stocks"])), 2), target=tg,
-                     text="STOCKS are %.0f%% of the invested money against your %d%% target (band +-%d)." % (ac["pct"]["stocks"], tg["stocks"], int(tg.get("band") or 5)))
     return {"dec": dec, "cards": dec.get("cards") or [], "fct": (rj("state/forecasts.json", {}) or {}).get("targets") or {}, "track": rj("state/track.json", {}) or {},
             "hold": holding_map(snap), "nav": nav, "cash": cash, "limits": lim, "keeps": dec.get("keeps") or {}, "holds": dec.get("holds") or {},
             "trusted": TR.active(dec, datetime.datetime.now(datetime.timezone.utc).date()),
@@ -583,8 +599,10 @@ def build_ctx(dec=None):
             "monthly_huf": huf, "monthly_usd": (huf / fx) if huf and fx else None, "spy": dec.get("spy_price"),
             "today": datetime.datetime.now(datetime.timezone.utc).date(),
             "index_mu": float(((rj("state/quant.json", {}) or {}).get("opt") or {}).get("rf") or 0.04) + 0.05,
-            "books_as_of": snap.get("as_of"), "desk_as_of": dec.get("as_of"), "sector": sector, "back": back, "split": split, "alloc": alloc,
-            "fund_px": dict((t, (((rj("state/quant.json", {}) or {}).get("assets") or {}).get(t) or {}).get("last")) for t in ("IEF", "SPY")), "recent_buys": recent_buys(rj("treasury/ledger.json", {}) or {}), "feedback": pick_feedback(), "plans": dict((h.get("ticker"), h) for h in (rj("state/plans.json", {}) or {}).get("holdings") or [] if h.get("ticker") and not h.get("kept")),
+            "books_as_of": snap.get("as_of"), "desk_as_of": dec.get("as_of"), "sector": sector, "back": back,
+            "quotes": dec.get("quotes") if isinstance(dec.get("quotes"), dict) else {},
+            "asset_class": dict((t, a.get("cls")) for t, a in ((rj("state/quant.json", {}) or {}).get("assets") or {}).items()),
+            "recent_buys": recent_buys(rj("treasury/ledger.json", {}) or {}), "feedback": pick_feedback(), "plans": dict((h.get("ticker"), h) for h in (rj("state/plans.json", {}) or {}).get("holdings") or [] if h.get("ticker") and not h.get("kept")),
             "held_sectors": sorted(set(sector.get(p.get("ticker")) for p in snap.get("positions") or [] if sector.get(p.get("ticker"))))}
 
 
@@ -615,84 +633,6 @@ def number(acts):
     for i, a in enumerate(acts, 1):
         a["n"] = i
     return acts
-
-
-def core_buy(usd, ctx):
-    # core first (Ben, 10 Nov 2026): money no stock idea uses goes to the S&P 500 index fund; with a target split
-    # (16 Nov 2026) it goes to the part furthest below target: IEF for BONDS, the S&P 500 fund for ETFs
-    step = next((s for s in ((ctx.get("alloc") or {}).get("plan") or {}).get("steps") or [] if s.get("type") == "BUY" and s.get("ticker")), None)
-    if step and step["ticker"] != "SPY" and (ctx.get("fund_px") or {}).get(step["ticker"]):
-        return fund_buy(min(usd, step["usd"]), ctx, step["ticker"], float(ctx["fund_px"][step["ticker"]]), step["part"])
-    px = float(ctx["spy"])
-    sh = shares_for(usd - fee(usd), px)
-    cost = round(sh * px, 2)
-    if cost < MIN_ORDER:
-        return None
-    return {"type": "BUY", "ticker": "SPY", "core": True, "key": "CORE:SPY", "shares": sh, "limit": round(px, 2), "usd": cost,
-            "huf": round(cost * ctx["fx"]) if ctx["fx"] else None, "fees": fee(cost), "pays_with": "free cash", "flags": ["index fund: no edge claimed"],
-            "evidence": {"label": "benchmark", "text": "the S&P 500 index fund every idea is measured against"},
-            "expected_usd": r2(cost * ctx.get("index_mu", 0.0861) - 2 * fee(cost)), "expected_note": "over a year at the engine's index assumption (%.1f%% a year), an estimate" % (100 * ctx.get("index_mu", 0.0861)),
-            "line": "BUY %s SPY (S&P 500 index fund, the core) at limit $%.2f = $%s%s, fees $%.2f: core first, because no stock idea has proven itself on paper yet.%s" % (
-                fmt_sh(sh), px, money(cost), (" (%s HUF)" % "{:,}".format(round(cost * ctx["fx"]))) if ctx["fx"] else "", fee(cost), "" if float(sh).is_integer() else " " + FRACTION)}
-
-
-def fund_buy(usd, ctx, t, px, part):
-    sh = shares_for(usd - fee(usd), px)
-    cost = round(sh * px, 2)
-    if cost < MIN_ORDER:
-        return None
-    return {"type": "BUY", "ticker": t, "core": True, "key": "ALLOC:" + t, "shares": sh, "limit": round(px, 2), "usd": cost,
-            "huf": round(cost * ctx["fx"]) if ctx["fx"] else None, "fees": fee(cost), "pays_with": "free cash", "flags": ["fund: no edge claimed"],
-            "line": "BUY %s %s (%s, the part furthest below your target split) at limit $%.2f = $%s, fees $%.2f.%s" % (
-                fmt_sh(sh), t, "a US Treasury bond fund" if part == "bonds" else "a fund", px, money(cost), fee(cost), "" if float(sh).is_integer() else " " + FRACTION),
-            "part": part}
-
-
-def alloc_tickets(ctx, cash):
-    """Order tickets for the target split (Ben, 16 Nov 2026): every plan step as a full action card with shares, limit, fees
-    and tax, on the same action list (and so in the same phone message). Sales only if he allowed them; never a conviction
-    holding. Returns (tickets, cash left)."""
-    out, proceeds = [], 0.0
-    steps = ((ctx.get("alloc") or {}).get("plan") or {}).get("steps") or []
-    for s in steps:
-        t = s.get("ticker")
-        if s.get("type") != "SELL" or not t or t in ctx["keeps"] or t in (ctx.get("trusted") or ()) or t not in ctx["hold"]:
-            continue
-        h = ctx["hold"][t]
-        if not h.get("price"):
-            continue
-        sn = sell_numbers(t, ctx, qty=min(h["qty"], s["usd"] / float(h["price"])))
-        a = {"type": "SELL", "ticker": t, "key": "ALLOC:SELL:" + t, "alloc": True, "part": s.get("part"),
-             "line": "SELL %s %s at limit $%.2f: proceeds $%s after $%.2f fees; %s. Toward your target split (%s is above target, sales allowed by you)." % (
-                 fmt_sh(sn["shares"]), t, sn["limit"], money(sn["proceeds"]), sn["fees"], sn["tax_note"], str(s.get("part", "")).upper()),
-             "head": "Sell %s %s toward your target split" % (fmt_sh(sn["shares"]), t)}
-        a.update(dict((k, v) for k, v in sn.items() if k not in a))
-        proceeds += sn["proceeds"]
-        out.append(a)
-    px_of = dict(ctx.get("fund_px") or {})
-    if ctx.get("spy"):
-        px_of["SPY"] = ctx["spy"]
-    for s in steps:
-        t = s.get("ticker")
-        if s.get("type") != "BUY" or not t or not px_of.get(t):
-            continue
-        from_sale = "proceeds" in s.get("line", "")
-        budget = proceeds if from_sale else cash
-        if budget < MIN_ORDER:
-            continue
-        a = fund_buy(min(budget, s["usd"]), ctx, t, float(px_of[t]), s["part"])
-        if not a:
-            continue
-        a["alloc"] = True
-        if from_sale:
-            a["key"] += ":PROCEEDS"
-            a["pays_with"] = "the sale proceeds above"
-            a["line"] = a["line"].replace("the part furthest below your target split", "toward your target split, paid with the sale above")
-            proceeds -= a["usd"] + a["fees"]
-        else:
-            cash -= a["usd"] + a["fees"]
-        out.append(a)
-    return out, cash
 
 
 REJECT_DAYS, LATER_DAYS = 14, 7
@@ -760,12 +700,6 @@ def today(ctx):
             ctx["news_blocked"].append(x["t"])
     good = [x for x in good if x["t"] not in ctx["news_blocked"]]
     for x in good:
-        sp = ctx.get("split") or {}
-        if sp.get("over"):
-            x["skip_reason"] = "the side portion for stock ideas is full: " + sp.get("text", "")
-            continue
-        if sp.get("side_room_usd") is not None:
-            x["cap"] = min(x["cap"], sp["side_room_usd"])
         if x["t"] in [act_ticker(a) for a in acts]:        # two cards for one share give one action (30 Nov 2026)
             x["skip_reason"] = "%s is already in this list through another card" % x["t"]
             continue
@@ -814,13 +748,7 @@ def today(ctx):
         if a:
             acts.append(a)
             cash += a["proceeds"]
-    if ((ctx.get("alloc") or {}).get("plan") or {}).get("steps") and not ctx["stale"]:
-        tk, cash = alloc_tickets(ctx, cash)
-        acts += tk
-    elif not [a for a in acts if a["type"] in ("BUY", "SWAP")] and ctx.get("spy") and cash >= MIN_ORDER and not ctx["stale"]:
-        a = core_buy(cash, ctx)
-        if a:
-            acts.append(a)
+    # stocks only (Ben, 1 Dec 2026): money no stock idea uses stays as cash
     acts, bad = check_lines(acts, ctx)
     ctx["self_check"] = bad
     if not acts:
@@ -1004,21 +932,15 @@ def short_line(a):
     try:
         if a["type"] == "SELL":
             return a["line"]
-        if a.get("core") and a.get("ticker") != "SPY":
-            return "BUY %s %s (%s, the part furthest below your target split). Exit: none planned, held for the long term. Size $%.2f (%s HUF). Entry: limit $%.2f, from free cash." % (
-                _sh(a["shares"]), a["ticker"], "BONDS" if a.get("part") == "bonds" else "ETFs", a["usd"], "{:,}".format(int(a.get("huf") or 0)), a["limit"])
-        if a.get("core"):
-            return "BUY %s SPY, the S&P 500 fund (core first). Exit: none planned, the core is held for the long term. Size $%.2f (%s HUF). Entry: limit $%.2f, from free cash." % (
-                _sh(a["shares"]), a["usd"], "{:,}".format(int(a.get("huf") or 0)), a["limit"])
         ex = ""
         if a.get("stop") and a.get("take_profit"):
             ex = (alert_levels(a).strip() + " " if a.get("alerts_only") else "Exit first: stop $%.2f, take-profit $%.2f; " % (a["stop"], a["take_profit"])) + "size $%.2f%s; valid until %s." % (
                 a["usd"], (" (%s HUF)" % "{:,}".format(int(a["huf"]))) if a.get("huf") else "", a.get("valid_until") or "the card's end")
-        tail = ""
+        tail = " " + USD_NOTE
         if "fraction of a share" in (a.get("flags") or []):
             tail += " Fraction of a share: place it as a market order while the US market is open."
         if a.get("expected_usd") is not None and a.get("index_usd") is not None:
-            tail += " Expected after fees (estimate) %s$%.2f, against %s$%.2f in the index fund." % ("-" if a["expected_usd"] < 0 else "+", abs(a["expected_usd"]), "-" if a["index_usd"] < 0 else "+", abs(a["index_usd"]))
+            tail += " Expected after fees (estimate) %s$%.2f, against %s$%.2f for the S&P 500 (a comparison only)." % ("-" if a["expected_usd"] < 0 else "+", abs(a["expected_usd"]), "-" if a["index_usd"] < 0 else "+", abs(a["index_usd"]))
         if a.get("approved"):
             tail += " You said yes to it on %s; it waits for you to place it." % a["approved"]
         if a["type"] == "SWAP":
@@ -1037,7 +959,7 @@ def final_answer(acts, cands=None):
         head = "DO THIS 1 THING" if len(real) == 1 else "DO THESE %d THINGS" % len(real)
         lines = []
         for i, a in enumerate(real, 1):
-            fl = [f for f in a.get("flags") or [] if f in ("unproven signal", "unproven", "forecaster unproven live", "trails the index fund", "fraction of a share")]
+            fl = [f for f in a.get("flags") or [] if f in ("unproven signal", "unproven", "forecaster unproven live", "trails the S&P 500", "fraction of a share")]
             lines.append("%d. %s%s" % (i, short_line(a), (" [%s]" % ", ".join(fl)) if fl else ""))
         reason = None
     else:
@@ -1060,8 +982,8 @@ def as_open(cards):
     return [dict(c, status=c.get("status") or "open") for c in cards]
 
 
-def verdicts(cards, keeps=None, limits=None, fee_pct=None, fee_min=None, trust_log=None):
-    return verdicts_from(build_ctx({"cards": as_open(cards), "keeps": keeps or {}, "trust_log": trust_log or [], "profile": {"limits": limits or {}},
+def verdicts(cards, keeps=None, limits=None, fee_pct=None, fee_min=None, trust_log=None, quotes=None):
+    return verdicts_from(build_ctx({"cards": as_open(cards), "keeps": keeps or {}, "trust_log": trust_log or [], "quotes": quotes or {}, "profile": {"limits": limits or {}},
                                     "desk": {"fee": {"pct": fee_pct, "min_usd": fee_min}}}))
 
 
@@ -1069,19 +991,7 @@ def why_nothing(cands, ctx):
     if ctx["stale"]:
         return "Data is stale (%s), so every buy waits until it updates." % ", ".join(ctx["stale"])
     if not cands:
-        return "There is no open idea card, so nothing beats what you hold or the index fund after fees."
-    sp = ctx.get("split") or {}
-    if sp.get("over"):
-        # core first (Ben, 10 Nov 2026, kept on 15 Nov): one sentence, the real reason
-        cash = float(ctx.get("free_cash") or 0)
-        return "Stock ideas already use %.0f%% of the portfolio against your %.0f%% cap, so new money goes to the S&P 500 fund (core first)%s." % (
-            100 * sp.get("side_share", 0), 100 * sp.get("side_cap", PR.SIDE_CAP), (", and $%.0f of free cash is under the $%d minimum order, so it waits" % (cash, MIN_ORDER)) if cash < MIN_ORDER else "")
-    if any(str((x.get("held_back") or [""])[0]).startswith("PAPER ONLY") for x in cands):
-        # paper first and core first (10 Nov 2026): one sentence, the real reason
-        cash = float(ctx.get("free_cash") or 0)
-        money_part = ("and $%.0f of free cash is under the $%d minimum order, so it waits; new money goes to the S&P 500 fund (core first)" % (cash, MIN_ORDER)
-                      if cash < MIN_ORDER else "so new money goes to the S&P 500 fund (core first)")
-        return "No stock idea has proven itself on paper yet (each signal needs %d paper ideas at the three-month mark that beat the S&P 500 fund after fees), %s." % (PR.PAPER_MIN, money_part)
+        return "There is no open idea card, so there is nothing to buy."
     # the real reason when money is what is missing (23 Nov 2026): never "no idea makes money" next to ideas that are expected to
     waiting = sorted([x for x in cands if (x.get("edge") or 0) > 0 and "no cash" in str((x.get("held_back") or [""])[0])], key=lambda x: -x["edge"])
     if waiting:
@@ -1093,7 +1003,7 @@ def why_nothing(cands, ctx):
 
 def plan_amount(usd, ctx, label=None):
     # spread an amount of new money over the ideas that qualify, best expected result first, each at most what the risk
-    # profile allows for one idea; whatever is left goes to the index fund, the yardstick everything is measured against
+    # profile allows for one idea; whatever is left stays as cash (stocks only, Ben, 1 Dec 2026)
     cands = candidates(ctx)
     good = sorted([x for x in cands if qualifies(x)], key=rank)
     acts, left, used = [], usd, set()
@@ -1109,28 +1019,10 @@ def plan_amount(usd, ctx, label=None):
             acts.append(mark_tier(a, x))
             used.add(x.get("sector"))
             left -= a["usd"] + a["fees"]
-    whole = not acts
-    if left >= MIN_ORDER and ctx.get("spy"):
-        sh = shares_for(left - fee(left), float(ctx["spy"]))
-        cost = round(sh * float(ctx["spy"]), 2)
-        if cost > 0:
-            acts.append({"type": "BUY", "ticker": "SPY", "shares": sh, "limit": round(float(ctx["spy"]), 2), "usd": cost, "huf": round(cost * ctx["fx"]) if ctx["fx"] else None,
-                         "fees": fee(cost), "pays_with": "the rest of the new money", "flags": ["index fund: no edge claimed"], "evidence": {"label": "benchmark", "text": "the S&P 500 index fund every idea is measured against"},
-                         "expected_usd": r2(cost * ctx.get("index_mu", 0.0861) - 2 * fee(cost)), "expected_note": "over a year at the engine's index assumption (%.1f%% a year)" % (100 * ctx.get("index_mu", 0.0861)),
-                         "portfolio": {"largest": largest_after(ctx["hold"], ctx["nav"], "SPY", cost, extra_cash=usd)},
-                         "line": "BUY %s SPY (S&P 500 index fund) at limit $%.2f = $%s%s, fees $%.2f: %s.%s" % (fmt_sh(sh), float(ctx["spy"]), money(cost), (" (%s HUF)" % "{:,}".format(round(cost * ctx["fx"]))) if ctx["fx"] else "", fee(cost),
-                                                                                                                  "the whole amount, because no idea beats the index fund" if whole else "the rest of the money, where no further idea beats the index fund",
-                                                                                                                  "" if float(sh).is_integer() else " " + FRACTION)})
-            if whole:
-                best = sorted([x for x in cands if x["edge"] is not None and not x["held_back"]], key=lambda x: -(x["edge"] - x["index_edge"]))[:2]
-                if best:
-                    acts[-1]["disagree"] = []
-                    acts[-1]["closest"] = ["%s: %s" % (x["t"], x["vs_index"]) for x in best]
-            left -= cost + fee(cost)
     if not acts:
         acts.append(hold_top(why_nothing(cands, ctx) + " Keep the money as cash.", ctx))
     elif left > 0.5:
-        acts.append({"type": "HOLD", "ticker": None, "usd": round(left, 2), "line": "HOLD the remaining $%s as cash (under the $100 smallest order)." % money(left)})
+        acts.append({"type": "HOLD", "ticker": None, "usd": round(left, 2), "line": "HOLD the remaining $%s as cash: no other stock idea qualifies for it now." % money(left)})
     return number(acts)
 
 
@@ -1357,7 +1249,7 @@ def run(now=None, dec=None, spy_price=None):
             pass
     out = {"final": fin, "as_of": now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "books_as_of": ctx["books_as_of"], "desk_as_of": ctx["desk_as_of"],
            "actions": acts, "swap_options": swap_options(cands, acts, ctx), "sell_answers": sells, "stale": ctx["stale"],
-           "proof": {"signals": PR.table(ctx.get("back"), ctx["track"]), "split": ctx.get("split"), "paper_min": PR.PAPER_MIN, "mark": "three months",
+           "proof": {"signals": PR.table(ctx.get("back"), ctx["track"]), "paper_min": PR.PAPER_MIN, "mark": "three months",
                      "rule": "Every signal is tested on paper: it counts as proven once %d of its paper ideas have reached the three-month mark and, on average, beat the S&P 500 fund after fees. Until then its ideas can still be actions, labelled UNPROVEN SIGNAL with these numbers (Ben, 15 Nov 2026). Core first: money no proven idea uses goes to the S&P 500 fund; stock ideas are capped at %.0f%% of the portfolio; UBER is a declared conviction bet with its own target and review date." % (PR.PAPER_MIN, 100 * (ctx.get("split") or {}).get("side_cap", PR.SIDE_CAP))},
            "self_check": {"rule": "every line that calls a share yours, sells it or holds it is read back against your books; a line that fails is not shown",
                           "removed": ctx.get("self_check") or []},
