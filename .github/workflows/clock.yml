@@ -39,7 +39,7 @@ jobs:
             if [ "$(started watch.yml)" -ge 28 ]; then
               gh workflow run watch.yml -R "$R" && echo "$(date -u +%H:%M) health and changes check started"
             fi
-            # live prices every 15 minutes while the US market is open (1 Dec 2026: they moved only once a day)
+            # a look at the prices every 15 minutes while the US market is open; it saves only when needed
             HP=$((10#$(date -u +%H%M))); if [ "$(date -u +%u)" -le 5 ] && [ $HP -ge 1330 ] && [ $HP -le 2120 ] && [ "$(started prices.yml)" -ge 15 ]; then
               gh workflow run prices.yml -R "$R" && echo "$(date -u +%H:%M) prices started"
             fi

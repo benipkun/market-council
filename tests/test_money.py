@@ -1253,6 +1253,135 @@ class LivePrices(unittest.TestCase):
             prices.sources = old
 
 
+class DayChangeFromTheRealClose(unittest.TestCase):
+    # 1 Dec 2026: the day change started from yesterday's last saved value, and that had used frozen prices
+    NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
+
+    def go(self, c, n=None, **pos):
+        import prices
+        s = {"cash": 0.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-30T15:00:00Z"}, **pos)]}
+        prices.refresh(s, now=self.NOW, get=lambda ts: ({"NEW": c} if c else {}, {"NEW": n} if n else {}))
+        return s["positions"][0]
+
+    def q(self, **kw):
+        return dict({"px": 82.0, "at": "2026-12-01T19:09:00Z", "ccy": "USD"}, **kw)
+
+    def test_the_last_close_is_saved_with_the_price_it_belongs_to(self):
+        self.assertEqual(self.go(self.q(prev=81.0), self.q())["prev_close"], 81.0)
+
+    def test_a_last_close_is_never_carried_into_another_day(self):
+        self.assertNotIn("prev_close", self.go(None, self.q(), prev_close=79.0))                                          # yesterday's
+        self.assertEqual(self.go(None, self.q(), prev_close=81.0, price_as_of="2026-12-01T15:00:00Z")["prev_close"], 81.0)  # the same day's
+        self.assertNotIn("prev_close", self.go(self.q(prev=None), self.q(), prev_close=79.0))
+
+    def test_a_held_price_keeps_its_own_last_close(self):
+        p = self.go(self.q(px=90.0, prev=81.0), self.q(px=95.0), prev_close=79.0)
+        self.assertEqual((p["last_price"], p["prev_close"]), (80.0, 79.0))
+
+    def test_the_nightly_close_does_not_keep_an_older_last_close(self):
+        import keeper
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-20T21:00:00Z", "prev_close": 79.0}]}
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertNotIn("prev_close", s["positions"][0])
+        s["positions"][0].update(price_as_of="2026-11-23T20:59:00Z", prev_close=88.0, last_price=89.9)      # the same day: the evening still shows its change
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertEqual((s["positions"][0]["last_price"], s["positions"][0].get("prev_close")), (90.0, 88.0))
+
+    def test_the_portfolio_screen_uses_both(self):
+        with open(os.path.join(HERE, "..", "mc", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertTrue("function dayChange(" in js and "prev_close" in js and "function liveRanges(" in js)
+
+
+class UpdateOnPressAndWhenNeeded(unittest.TestCase):
+    # Ben, 1 Dec 2026: the portfolio updates when he presses the button, and otherwise only when it is needed
+    NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
+
+    def snap(self, px=100.0, at="2026-12-01T18:55:00Z", **kw):
+        return {"cash": 0.0, "nav": 2 * px, "prices_as_of": at, "positions": [
+            dict({"ticker": t, "qty": 1.0, "last_price": px, "market_value": px, "price_as_of": at}, **kw) for t in ("AAA", "BBB")]}
+
+    def need(self, new, old=None, now=None):
+        import prices
+        return prices.needed(old or self.snap(), new, now or self.NOW)
+
+    def test_a_small_recent_move_is_not_saved(self):
+        self.assertIsNone(self.need(self.snap(100.4, "2026-12-01T19:09:00Z")))
+
+    def test_what_needs_an_update(self):
+        one = self.snap(at="2026-12-01T19:09:00Z")
+        one["positions"][0].update(last_price=101.0, market_value=101.0)
+        self.assertIn("1%", self.need(one))
+        self.assertIn("total", self.need(self.snap(100.6, "2026-12-01T19:09:00Z")))
+        self.assertIn("warning", self.need(self.snap(price_note="x")))
+        self.assertIn("warning", self.need(self.snap(), self.snap(price_note="x")))
+        self.assertIn("warning", self.need(self.snap(price_held={"why": "one"})))
+        self.assertIn("hour", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(at="2026-12-01T18:05:00Z")))
+        for bad in ("2026-12-01T21:00:00Z", None, "soon"):
+            self.assertIn("time", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(at=bad)))
+        self.assertIn("value", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(market_value=90.0)))
+
+    def test_an_old_price_with_nothing_newer_is_not_saved_again_and_again(self):
+        old = self.snap(at="2026-12-01T16:00:00Z")
+        self.assertIsNone(self.need(self.snap(at="2026-12-01T16:00:00Z"), old))
+
+    def test_the_closing_price_is_saved_once(self):
+        late = datetime.datetime(2026, 12, 1, 21, 12, tzinfo=datetime.timezone.utc)
+        self.assertIn("closing", self.need(self.snap(100.1, "2026-12-01T21:00:02Z"), self.snap(at="2026-12-01T20:45:00Z"), late))
+        self.assertIsNone(self.need(self.snap(100.1, "2026-12-01T21:00:05Z"), self.snap(at="2026-12-01T21:00:02Z"), late))
+
+    def run_job(self, quotes, request=None, now=None, old=None):
+        import prices
+        d, keep = tempfile.mkdtemp(), (prices.ROOT, prices.sources, prices.clock)
+        try:
+            for x in ("treasury", "requests"):
+                os.makedirs(os.path.join(d, x))
+            p = os.path.join(d, "treasury", "snapshot.json")
+            with open(p, "w") as f:
+                json.dump(old or self.snap(), f)
+            for r in request or []:
+                with open(os.path.join(d, "requests", r), "w") as f:
+                    f.write("{}")
+            prices.ROOT, prices.sources, prices.clock = d, (lambda ts, missing_only=False: quotes), (lambda: now or self.NOW)
+            changed = prices.run()
+            with open(p) as f:
+                return changed, json.load(f), os.listdir(os.path.join(d, "requests"))
+        finally:
+            prices.ROOT, prices.sources, prices.clock = keep
+            shutil.rmtree(d)
+
+    def q(self, px):
+        x = dict((t, {"px": px, "at": "2026-12-01T19:09:00Z", "ccy": "USD"}) for t in ("AAA", "BBB"))
+        return x, x
+
+    def test_a_press_always_updates_and_says_which_press_it_answered(self):
+        ch, s, left = self.run_job(self.q(100.1), ["prices-20261201T190800Z.json", "prices-20261201T190930Z.json"])
+        self.assertEqual((s["positions"][0]["last_price"], s["prices_request"], s["prices_checked"], left), (100.1, "prices-20261201T190930Z", "2026-12-01T19:10:00Z", []))
+        ch, s, left = self.run_job(self.q(100.1))                       # the same small move without a press
+        self.assertEqual((ch, s["positions"][0]["last_price"], "prices_request" in s), ([], 100.0, False))
+
+    def test_a_press_is_answered_even_with_no_prices_or_a_closed_market(self):
+        night = datetime.datetime(2026, 12, 1, 23, 50, tzinfo=datetime.timezone.utc)
+        ch, s, left = self.run_job(({}, {}), ["prices-20261201T235000Z.json"], night)
+        self.assertEqual((s["prices_request"], left, s["positions"][0]["last_price"]), ("prices-20261201T235000Z", [], 100.0))
+
+    def test_an_odd_request_name_is_never_copied_into_the_books(self):
+        ch, s, left = self.run_job(self.q(100.1), ["prices-<b>.json"] if os.name != "nt" else ["prices-bad name.json"])
+        self.assertEqual((s["prices_request"], left), ("", []))
+
+    def test_the_button_waits_for_its_own_result_on_both_portfolio_screens(self):
+        def read(*p):
+            with open(os.path.join(HERE, "..", *p), encoding="utf-8") as f:
+                return f.read()
+        js = read("mc", "p18.js")
+        for x in ("prices_request", "v-map", "p18-pf", "Update prices now"):
+            self.assertIn(x, js)
+        self.assertNotIn("Cboe", js)
+        self.assertIn('id="p18-pf"', read("index.html"))
+        y = read(".github", "workflows", "prices.yml")
+        self.assertTrue("git add -A requests" in y and "engine.yml -f quick=1" in y)
+
+
 class StalePricesAreReported(unittest.TestCase):
     # 1 Dec 2026: the books were written often, so they looked fresh while every price in them was hours old
     def test_the_age_of_the_prices_is_judged_not_the_age_of_the_file(self):

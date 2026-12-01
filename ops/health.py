@@ -33,8 +33,8 @@ JOBS = [
 DATA = [
     {"id": "pipeline", "name": "Market pipeline (hourly routine)", "path": "digests/latest.json", "limit_h": 5, "hours": (8, 23)},
     {"id": "books", "name": "Daily books (routine)", "path": "treasury/snapshot.json", "limit_h": 30},
-    {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "limit_h": 1.5, "hours": (15, 21),
-     "why": "prices should update about every 15 minutes while the US market is open (not on US market holidays)"},
+    {"id": "prices", "name": "Share prices", "path": "treasury/snapshot.json", "key": "prices_as_of", "limit_h": 1.75, "hours": (15, 21),
+     "why": "prices should be at most about an hour old while the US market is open"},
     {"id": "quant", "name": "Engine results", "path": "state/quant.json", "limit_h": 16},
     {"id": "desk", "name": "Decision desk", "path": "state/decisions.json", "limit_h": 16},
     {"id": "screen", "name": "Wide screen results", "path": "state/screen.json", "limit_h": 34},

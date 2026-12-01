@@ -129,16 +129,35 @@ function listRows(P){return P.map(function(p){var a=A(p.t),hp=(X.quant&&X.quant.
 return '<button class="lrow" data-mc="pos" data-t="'+esc(p.t)+'"><span class="a"><i class="sw" style="background:'+col(p.sec)+'"></i>'+esc(p.t)+'</span><span class="a r">'+p1(p.w)+'</span>'+
 '<span class="b">'+esc(a.name||p.sec)+" "+MID+" "+esc(p.sec)+'</span><span class="b r">'+sp(p.pl)+' since purchase</span>'+
 '<span class="b">volatility '+p1(a.vol_1y,0)+" "+MID+" share of risk "+p1(hp.risk_share,0)+'</span><span class="b r">'+(MC.pfVisible()?MC.money(p.mv):"")+'</span></button>';}).join("");}
+/* Today's move of the shares held now, from each share's own last close. Null unless every share has one for the same day. */
+function dayChange(tr){var ps=(tr&&tr.positions)||[],a=0,b=0,day=null,ok=ps.length>0;
+ps.forEach(function(p){var q=num(p.qty),x=num(p.last_price),c=num(p.prev_close),t=p.price_as_of,d=String(t||"").slice(0,10);
+if(!(q>0&&x>0&&c>0)||!(Date.parse(t)<=Date.now()+120000)||(day&&d!==day)){ok=false;return;}day=d;a+=q*c;b+=q*x;});
+return ok&&a>0?{usd:b-a,pct:b/a-1,day:day}:null;}
+/* The period changes with the value on the screen as their last point: the same sums as nav_ranges in engine.py, without
+   deposits and withdrawals. One made after the last price day counts in the last point, because its cash is there already. */
+function liveRanges(vc,tr,hist,led){var date=String((tr&&tr.prices_as_of)||"").slice(0,10),nav=num(tr&&tr.nav),days=(hist||[]).map(function(d){return {date:d.date,nav:num(d.nav)};});
+var wd=new Date(date+"T12:00:00Z").getUTCDay(),n=days.length;
+if(!/^\d{4}-\d\d-\d\d$/.test(date)||!(Date.parse(tr.prices_as_of)<=Date.now()+120000)||!(nav>0)||!n||wd===0||wd===6||date<days[n-1].date)return vc;
+if(days[n-1].date===date)days[n-1].nav=nav;else days.push({date:date,nav:nav});
+n=days.length;if(n<2)return vc;var flows={};
+((led&&led.entries)||[]).forEach(function(e){if(e.status!=="applied"||e.undone_by||(e.action!=="deposit"&&e.action!=="withdraw"))return;
+var ed=String(e.at||"").slice(0,10);if(!(ed>days[0].date))return;var t=days.filter(function(d){return d.date>=ed;})[0]||days[n-1];
+flows[t.date]=(flows[t.date]||0)+(num(e.usd)||0)*(e.action==="deposit"?1:-1);});
+function span(i0){var tw=1,g=0,fl=0,i,f,p;for(i=i0+1;i<n;i++){f=flows[days[i].date]||0;p=days[i-1].nav;tw*=p?(days[i].nav-f)/p:1;g+=days[i].nav-p-f;fl+=f;}
+return {from:days[i0].date,usd:g,pct:tw-1,flows:fl};}
+var y0=0;days.forEach(function(d,i){if(d.date.slice(0,4)<days[n-1].date.slice(0,4))y0=i;});
+return {"1D":span(n-2),"1W":span(Math.max(0,n-6)),"1M":span(Math.max(0,n-22)),ALL:span(0),YTD:span(y0)};}
 function renderMap(){
 var el=$("v-map");if(!el)return;var tr=S.treasury;if(!tr){el.innerHTML='<div class="msg">No portfolio data loaded yet. Tap refresh.</div>';return;}
 var q=X.quant,pf=(q&&q.portfolio)||{},vis=MC.pfVisible(),P=pos(),nav=num(tr.nav)||0,cash=num(tr.cash)||0,cost=0,mv=0;
 P.forEach(function(p){cost+=p.cost||0;mv+=p.mv;});
-var vc=pf.value_change||{},r=vc[st.rng],d1=vc["1D"],hid='<span class="fl">HIDDEN</span>',lim=q&&q.profile&&q.profile.limits,days=(X.navh&&X.navh.days)||[],c0=null;
+var dc=dayChange(tr),vc=liveRanges(pf.value_change||{},tr,(X.navh&&X.navh.days)||[],S.ledger)||{},r=st.rng==="1D"&&dc?null:vc[st.rng],d1=vc["1D"],hid='<span class="fl">HIDDEN</span>',lim=q&&q.profile&&q.profile.limits,days=(X.navh&&X.navh.days)||[],c0=null;
 if(r)days.forEach(function(d){if(d.date===r.from)c0=num(d.cash);});
 var slow=(navigator.deviceMemory&&navigator.deviceMemory<=2)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=2)||P.length>24,view=st.pview||(slow?"list":"map");
 var tiles='<div class="tl2">'+
-t2("Value",vis?esc(MC.money(nav)):hid,r?st.rng+": "+sp(r.pct)+(vis?" "+sm(r.usd):"")+" since "+sd(r.from):"no history for this period yet")+
-t2("Day change",d1?sp(d1.pct,2):DASH,d1?(vis?sm(d1.usd)+" ":"")+"vs "+sd(d1.from)+" close":"needs two days of records")+
+t2("Value",vis?esc(MC.money(nav)):hid,r?st.rng+": "+sp(r.pct)+(vis?" "+sm(r.usd):"")+" since "+sd(r.from):dc&&st.rng==="1D"?"1D: "+sp(dc.pct)+(vis?" "+sm(dc.usd):"")+" from the last close":"no history for this period yet")+
+t2("Day change",dc?sp(dc.pct,2):DASH,dc?(vis?sm(dc.usd)+" ":"")+"on "+sd(dc.day)+", your shares from their last close":"appears after the next price update")+
 t2("Total gain / loss",cost?sp(mv/cost-1):DASH,vis&&cost?sm(mv-cost)+" on "+esc(MC.money(cost))+" paid":"against what you paid")+
 t2("Cash",vis?esc(MC.money(cash)):p1(nav?cash/nav:0),p1(nav?cash/nav:0)+" of value"+(vis&&c0!=null?" "+MID+" "+st.rng+": "+esc(MC.money(cash-c0,true)):""))+
 t2("Volatility",pf.vol_1y!=null?p1(pf.vol_1y,0):DASH,pf.vol_1y!=null?"a year "+MID+" your target "+(lim?p1(lim.target_vol,0):DASH):"needs the calculation engine","wide")+'</div>';
@@ -149,7 +168,7 @@ var secRows=secRowsOf((pf.exposure&&pf.exposure.sector)||[],P,nav?cash/nav:0);
 el.innerHTML=head("PORTFOLIO CORE","Portfolio",tag(tr.as_of,9))+
 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><span class="lbl">Period</span>'+seg("rng",st.rng,[["1D","1D"],["1W","1W"],["1M","1M"],["YTD","YTD"],["ALL","ALL"]])+'</div>'+tiles+
 (vis?"":'<div class="src" style="margin:8px 0">Amounts are hidden on this device because this page is public; percentages still show. <button class="link" id="pf-show">Show amounts here</button></div>')+
-'<div class="src" style="margin:6px 0 12px">Value and cash: latest treasury snapshot, '+upd(tr.as_of)+". Changes leave out deposits and withdrawals; records began "+sd(days.length?days[0].date:null)+". Volatility: "+(q?(q.window_days+" daily returns, "+upd(q.as_of)):"not calculated yet")+'.</div>'+
+'<div class="src" style="margin:6px 0 12px">Value and cash: latest treasury snapshot, '+upd(tr.as_of)+". Day change: the shares you hold now, without cash. Other changes leave out deposits and withdrawals; they can be off when they start from a day saved with old prices (23 to 30 Nov 2026). Records began "+sd(days.length?days[0].date:null)+". Volatility: "+(q?(q.window_days+" daily returns, "+upd(q.as_of)):"not calculated yet")+'.</div>'+
 '<div class="g3"><div>'+blk("PORTFOLIO MAP",seg("pv",view,[["map","MAP"],["list","LIST"]]),mapB,"Weights and gains: treasury snapshot. Correlations: "+(q&&q.corr?q.corr.window_days+" trading days to "+sd(q.corr.through)+", "+psrc()+" prices":"not calculated yet")+".")+'</div><div>'+
 blk("ALLOCATION",tag(tr.as_of,9),secRows.length?donut(secRows):'<div class="nbx">Needs the calculation engine.</div>',"By sector and asset class; cash counts as its own group.")+
 blk("EXPOSURE",tag(tr.as_of,9),seg("xd",st.xdim,[["stock","STOCK"],["sector","SECTOR"],["country","COUNTRY"],["currency","CURRENCY"],["theme","THEME"]])+'<div class="gap">'+bars(st.xdim,P)+'</div>',"Share of total value. Sector, country, currency and theme labels come from a hand-kept reference list.")+
