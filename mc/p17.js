@@ -10,17 +10,22 @@ M.extra.behav="state/behaviour.json";
 var DASH=String.fromCharCode(8212),DOT=" "+String.fromCharCode(183)+" ",open={};
 function pc(v,d){return v==null?DASH:(Math.round(1000*v)/10).toFixed(d==null?1:d)+"%";}
 function sp(v){return v==null?DASH:(v>=0?"+":"")+(Math.round(1000*v)/10).toFixed(1)+"%";}
-function val(x){var v=x.value;if(v==null)return DASH;if(typeof v==="number"&&Math.abs(v)<3&&/Run-up|Distance|change/.test(x.name))return sp(v);return esc(String(v));}
+function isPct(x){return /Run-up|Distance|change/.test(x.name);}
+function val(x){var v=x.value;if(v==null)return DASH;if(typeof v==="number"&&Math.abs(v)<3&&isPct(x))return sp(v);return esc(String(v));}
+/* board cycle 13: the normal range of a run-up showed raw fractions ("-0.249 to 0.0039") next to a value in percent */
+function norm(x){var n=x.normal;if(!n)return DASH;var f=function(v){return v==null?DASH:(typeof v==="number"&&isPct(x)?sp(v):esc(String(v)));};return f(n[0])+" to "+f(n[1]);}
 function p(t){return '<p style="font-size:13px;line-height:1.5;white-space:normal;margin:5px 0">'+t+'</p>';}
 function small(t){return '<div style="font-size:12px;color:var(--dim);white-space:normal;margin:3px 0">'+t+'</div>';}
 function tag(s){var k=/^kept/.test(s)?"live":"stale";return '<span class="stg '+k+'" style="font-size:10px">'+esc(String(s||"").toUpperCase())+'</span>';}
 function mood(b){var m=b.mood||{};
-  return M.blk("MARKET MOOD",'<span class="stg '+(m.stressed?"stale":"live")+'">'+(m.stressed?"STRESSED":"CALM")+'</span>',
-    p("Volatility index (VIX) "+(m.vix!=null?m.vix.toFixed(1):DASH)+(m.vix_pct_1y!=null?", higher than on "+pc(m.vix_pct_1y,0)+" of the last year's days":"")+DOT+"Market Council stress level "+esc(m.stress_level||DASH)+DOT+"S&P 500 fund "+sp(m.spy_from_high)+" from its 12-month high.")+
+  /* board cycle 13: with no VIX reading the screen said CALM; without it only the S&P 500 fund half of the rule can be judged */
+  var blind=m.judged===false||(m.vix==null&&!m.stressed);
+  return M.blk("MARKET MOOD",'<span class="stg '+(m.stressed||blind?"stale":"live")+'">'+(m.stressed?"STRESSED":blind?"VIX MISSING":"CALM")+'</span>',
+    p("Volatility index (VIX) "+(m.vix!=null?m.vix.toFixed(1):DASH)+(m.vix_pct_1y!=null?", higher than on "+pc(m.vix_pct_1y,0)+" of the last year's days":"")+DOT+"Market Council stress level "+esc(m.stress_level||DASH)+DOT+"S&P 500 fund "+sp(m.spy_from_high)+" from its 12-month high.")+(blind?p("No VIX reading today, so calm or stressed cannot be judged in full: on the S&P 500 fund alone the market is "+(m.stressed?"stressed":"not stressed")+". The Market Council stress level is a separate measure."):"")+
     small("Fear/greed index: "+esc(m.fear_greed||DASH)),"Stressed means the VIX at 25 or more, or the S&P 500 fund 10% or more under its high.");}
 function reads(b){var r=b.readings||{},ks=Object.keys(r).sort();if(!ks.length)return "";
   return M.blk("TODAY'S READINGS FOR YOUR SHARES","",ks.map(function(t){var o=open["r"+t];
-    var rows=(r[t]||[]).filter(function(x){return o||x.available;}).map(function(x){return '<tr><td>'+esc(x.name)+'</td><td class="r mono">'+val(x)+'</td><td class="r mono">'+(x.normal?esc(String(x.normal[0]))+" to "+esc(String(x.normal[1])):DASH)+'</td></tr><tr><td colspan="3" style="color:var(--dim);font-size:12px;white-space:normal">'+esc(x.sentence)+'</td></tr>';}).join("");
+    var rows=(r[t]||[]).filter(function(x){return o||x.available;}).map(function(x){return '<tr><td>'+esc(x.name)+'</td><td class="r mono">'+val(x)+'</td><td class="r mono">'+norm(x)+'</td></tr><tr><td colspan="3" style="color:var(--dim);font-size:12px;white-space:normal">'+esc(x.sentence)+'</td></tr>';}).join("");
     return '<div style="margin:8px 0"><b>'+esc(t)+'</b> <button class="btn sm" data-p17="r'+esc(t)+'">'+(o?"Hide what is missing":"Show what is missing too")+'</button><div class="tw"><table><thead><tr><th>Signal</th><th class="r">Today</th><th class="r">Normal</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';}).join(""),
     "Normal range: the 10th to 90th percentile of this share's own history, where one exists.");}
 function pats(b){var ps=b.patterns||[];

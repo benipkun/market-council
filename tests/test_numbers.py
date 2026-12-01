@@ -1547,6 +1547,53 @@ class BoardCycle9(unittest.TestCase):
         self.assertIn("a.questions.length&&!onKeepQ(p,a)", html)
 
 
+class BoardCycle13Fixes(unittest.TestCase):
+    # board cycle 13: blank insider sentences, raw fractions and a CALM label without a VIX on BEHAVIOUR, a false
+    # 'back-checks late' alarm after an after-close run, and FORECASTS about 60 phone screens long
+
+    def test_insider_alert_in_words(self):
+        a = {"ticker": "XYZ", "what": "S - Sale", "insider": "Doe Jane", "title": "Dir", "traded": "2026-10-05", "filed": "2026-10-07", "value": -123456.0}
+        self.assertEqual(BH.insider_text(a), "Doe Jane (Dir) sold $123,456 on 2026-10-05")
+        self.assertIn("bought $5,000,000", BH.insider_text({"what": "P - Purchase", "insider": "X", "value": 5000000, "traded": "2026-11-20"}))
+        self.assertEqual(BH.insider_text({"text": "ready sentence"}), "ready sentence")
+
+    def test_insider_reading_is_never_blank(self):
+        smart = [{"ticker": "AAA", "what": "S - Sale", "insider": "A", "title": "CEO", "traded": "2026-11-20", "value": -1e6}] * 2
+        out = BH.readings("AAA", lambda t: [], [], {}, None, None, {}, smart, {})
+        row = [r for r in out if r["name"].startswith("Insider")][0]
+        self.assertEqual(row["value"], 2)
+        self.assertNotIn(": ;", row["sentence"])
+        self.assertIn("A (CEO) sold $1,000,000 on 2026-11-20", row["sentence"])
+
+    def test_short_interest_rounded(self):
+        out = BH.readings("AAA", lambda t: [], [], {}, None, {"days_to_cover": 3.934579, "settlement": "2026-11-14"}, {}, [], {})
+        row = [r for r in out if r["name"].startswith("Short interest")][0]
+        self.assertEqual(row["value"], 3.9)
+
+    def test_after_close_run_covers_the_back_check_slot(self):
+        job = [j for j in H.JOBS if j["id"] == "history"][0]
+        now = self.at("2026-12-01T05:41:00")
+        ran = lambda t: [{"status": "completed", "conclusion": "success", "created_at": t}]
+        self.assertFalse(H.judge_job(job, ran("2026-11-30T22:10:03Z"), now)["late"])     # after the close, before the 23:10 slot
+        self.assertTrue(H.judge_job(job, ran("2026-11-30T18:00:00Z"), now)["late"])      # before the close: not the day's work
+        self.assertTrue(H.judge_job(job, ran("2026-11-27T23:10:24Z"), now)["late"])      # an older day
+        self.assertTrue(H.judge_job(H.JOBS[0], [{"status": "completed", "conclusion": "success", "created_at": "2026-10-12T06:00:00Z"}], self.at("2026-10-12T12:00:00"))["late"])
+
+    def test_screens(self):
+        with open(os.path.join(HERE, "..", "mc", "p17.js"), encoding="utf-8") as f:
+            js17 = f.read()
+        self.assertNotIn("String(x.normal[0])", js17)          # the normal range goes through the same formatting as the value
+        self.assertIn("VIX MISSING", js17)
+        with open(os.path.join(HERE, "..", "mc", "p8.js"), encoding="utf-8") as f:
+            js8 = f.read()
+        self.assertIn("Ideas and watched shares", js8)
+        self.assertNotIn("h+=ks.map(function(t){return target(t,T[t]);})", js8)
+
+    @staticmethod
+    def at(s):
+        return datetime.datetime.fromisoformat(s.replace("Z", "")).replace(tzinfo=datetime.timezone.utc)
+
+
 class BoardCycle10(unittest.TestCase):
     """Board cycle 10: the conviction holding (Ben, 15 Nov 2026) is never in a sell list, a sell order or a sell card,
     and its weight is not repeated on TODAY."""

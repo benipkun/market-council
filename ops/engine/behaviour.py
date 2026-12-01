@@ -338,6 +338,19 @@ def sp(v):
     return "n/a" if v is None else "%+.1f%%" % (100 * v)
 
 
+def insider_text(x):
+    # one alert from state/smart_money.json in words (board cycle 13: the alerts carry fields, not a ready sentence, and the line read 'filed: ; .')
+    if x.get("text") or x.get("line"):
+        return str(x.get("text") or x.get("line"))[:90]
+    what = str(x.get("what") or "")
+    kind = "sold" if "Sale" in what or what.startswith("S") else "bought" if "Purchase" in what or what.startswith("P") else "traded"
+    v = x.get("value")
+    amt = (" $%s" % ("{:,.0f}".format(abs(float(v))))) if isinstance(v, (int, float)) else ""
+    who = str(x.get("insider") or "").strip() or "an insider"
+    role = (" (%s)" % str(x.get("title")).strip()) if x.get("title") else ""
+    return "%s%s %s%s on %s" % (who, role, kind, amt, x.get("traded") or x.get("filed") or "an unknown date")
+
+
 def readings(t, closes, events, hist, opt, short, mood, smart, attention, event=None):
     cl = closes(t)
     cs = [c for _, c in cl]
@@ -379,7 +392,7 @@ def readings(t, closes, events, hist, opt, short, mood, smart, attention, event=
     else:
         add("Options positioning", None, None, None, "No option chain from Cboe for this share today.", False)
     if short:
-        add("Short interest (days to cover)", short.get("days_to_cover"), None, "Nasdaq, settlement %s" % short.get("settlement"),
+        add("Short interest (days to cover)", r4(short.get("days_to_cover"), 1), None, "Nasdaq, settlement %s" % short.get("settlement"),
             "%.1f days of normal volume to cover the short positions%s." % (short["days_to_cover"] or 0, ": high enough for a squeeze on good news" if (short["days_to_cover"] or 0) >= 5 else ""))
     else:
         add("Short interest", None, None, None, "Not available: Nasdaq's free short-interest data covers Nasdaq-listed shares only.", False)
@@ -398,7 +411,7 @@ def readings(t, closes, events, hist, opt, short, mood, smart, attention, event=
     add("Attention (pipeline picks and headlines, 7 days)", a["week"] if a else 0, None, "the pipeline's record since 21 Sep 2026",
         ("%d mentions in 7 days against %.1f a week before: %s." % (a["week"], a["normal"], "a spike" if a["normal"] and a["week"] > 2 * a["normal"] else "normal")) if a else "No mentions by the pipeline in 7 days.")
     s = [x for x in smart if x.get("ticker") == t]
-    add("Insider buying and selling (14 days)", len(s), None, "SEC filings via the insider watch", ("%d large insider trades filed: %s." % (len(s), "; ".join(str(x.get("text") or x.get("line") or "")[:90] for x in s[:2]))) if s else "No insider trade of $250,000 or more filed in 14 days.")
+    add("Insider buying and selling (14 days)", len(s), None, "SEC filings via the insider watch", ("%d large insider trade%s filed: %s%s." % (len(s), "" if len(s) == 1 else "s", "; ".join(insider_text(x) for x in s[:3]), "; and %d more" % (len(s) - 3) if len(s) > 3 else "")) if s else "No insider trade of $250,000 or more filed in 14 days.")
     add("Big funds", None, None, None, "Not available: no free daily source for fund flows.", False)
     add("Search and social media", None, None, None, "Not available: no free source the code can read.", False)
     return out
@@ -479,7 +492,7 @@ def run(now=None, closes=None, net=True):
     mood_vix = vix[-1][1] if vix else None
     stress = ((rj("state/quant.json", {}) or {}).get("stress") or {})
     st_now, _, dd_now = stressed_at(str(today), spy, vix)
-    mood = {"vix": mood_vix, "vix_pct_1y": r4(pct_rank(mood_vix, [v for _, v in vix[-252:]]), 3) if vix else None, "stress_level": stress.get("level"),
+    mood = {"vix": mood_vix, "judged": mood_vix is not None, "vix_pct_1y": r4(pct_rank(mood_vix, [v for _, v in vix[-252:]]), 3) if vix else None, "stress_level": stress.get("level"),
             "stressed": st_now, "spy_from_high": r4(dd_now), "fear_greed": "not available (the free source blocks automated reads)"}
     smart = (rj("state/smart_money.json", {}) or {}).get("alerts") or []
     att = attention_counts(today)
