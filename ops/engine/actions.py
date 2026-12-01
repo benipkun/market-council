@@ -513,6 +513,30 @@ def stale_feeds(health, now=None):
         return [d.get("name") or d.get("id") for d in (health or {}).get("data") or [] if d.get("stale") and (d.get("id") in STALE_FEEDS)]
 
 
+def month_status(contrib, ledger, fx, today):
+    """Has this month's planned money already been logged as a deposit? (Ben, 1 Dec 2026: it was planned a second time.)
+    Counted from applied deposits less withdrawals this month; 80% of the plan is enough, because the broker's exchange rate
+    and costs differ. Nothing is ever added by the date alone. None when there is no monthly plan."""
+    c = contrib or {}
+    if not c.get("amount") or str(c.get("frequency") or "monthly") != "monthly":
+        return None
+    huf = str(c.get("currency") or "HUF").upper() == "HUF"
+    want = (float(c["amount"]) / fx if fx else None) if huf else float(c["amount"])
+    month = [e for e in (ledger or {}).get("entries") or [] if e.get("status") == "applied" and not e.get("undone_by") and e.get("action") in ("deposit", "withdraw")
+             and str(e.get("at") or "")[:7] == today.isoformat()[:7]]
+    got = sum(float(e.get("usd") or 0) * (1 if e["action"] == "deposit" else -1) for e in month)
+    days = [str(e["at"])[:10] for e in month if e["action"] == "deposit" and e.get("usd")]
+    return {"added": bool(want and got >= 0.8 * want), "usd": r2(got), "on": max(days) if days else None, "expected_usd": r2(want),
+            "note": "Counted from the deposits you logged this month (at least 80% of the plan, because exchange rates and costs differ)."}
+
+
+def month_plan(ctx):
+    # what to do with this month's money: nothing to plan once it is in the cash, because today's list already uses that cash
+    if not ctx.get("monthly_usd") or (ctx.get("month") or {}).get("added"):
+        return None
+    return plan_amount(ctx["monthly_usd"], ctx)
+
+
 def build_ctx(dec=None):
     dec = dec if dec is not None else rj("state/decisions.json", {}) or {}
     snap = rj("treasury/snapshot.json", {}) or {}
@@ -555,6 +579,7 @@ def build_ctx(dec=None):
             "hold": holding_map(snap), "nav": nav, "cash": cash, "limits": lim, "keeps": dec.get("keeps") or {}, "holds": dec.get("holds") or {},
             "trusted": TR.active(dec, datetime.datetime.now(datetime.timezone.utc).date()),
             "pf": dec.get("portfolio_first") or {}, "fx": fx, "stale": stale, "free_cash": max(0.0, cash - float(lim.get("min_cash") or 0.03) * nav),
+            "month": month_status(contrib, rj("treasury/ledger.json", {}) or {}, fx, datetime.datetime.now(datetime.timezone.utc).date()),
             "monthly_huf": huf, "monthly_usd": (huf / fx) if huf and fx else None, "spy": dec.get("spy_price"),
             "today": datetime.datetime.now(datetime.timezone.utc).date(),
             "index_mu": float(((rj("state/quant.json", {}) or {}).get("opt") or {}).get("rf") or 0.04) + 0.05,
@@ -1336,7 +1361,7 @@ def run(now=None, dec=None, spy_price=None):
                      "rule": "Every signal is tested on paper: it counts as proven once %d of its paper ideas have reached the three-month mark and, on average, beat the S&P 500 fund after fees. Until then its ideas can still be actions, labelled UNPROVEN SIGNAL with these numbers (Ben, 15 Nov 2026). Core first: money no proven idea uses goes to the S&P 500 fund; stock ideas are capped at %.0f%% of the portfolio; UBER is a declared conviction bet with its own target and review date." % (PR.PAPER_MIN, 100 * (ctx.get("split") or {}).get("side_cap", PR.SIDE_CAP))},
            "self_check": {"rule": "every line that calls a share yours, sells it or holds it is read back against your books; a line that fails is not shown",
                           "removed": ctx.get("self_check") or []},
-           "monthly_answer": plan_amount(ctx["monthly_usd"], ctx) if ctx["monthly_usd"] else None,
+           "monthly_answer": month_plan(ctx), "month": ctx.get("month"),
            "inputs": {"cash": r2(ctx["cash"]), "free_cash": r2(ctx["free_cash"]), "nav": r2(ctx["nav"]), "usd_huf": r2(ctx["fx"], 4), "monthly_huf": ctx["monthly_huf"],
                       "monthly_usd": r2(ctx["monthly_usd"]), "fee_pct": FEE_PCT, "fee_min_usd": FEE_MIN, "min_order": MIN_ORDER, "tax_rate": TAX_RATE,
                       "stock_cap": ctx["limits"].get("stock_cap"), "min_cash": ctx["limits"].get("min_cash"), "spy": ctx["spy"], "keeps": sorted(ctx["keeps"]),

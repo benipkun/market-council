@@ -792,8 +792,8 @@ class Prices(unittest.TestCase):
         snap = {"cash": 100.0, "positions": [{"ticker": "AAA", "qty": 2, "cost_basis": 150.0, "market_value": 160.0, "last_price": 80.0},
                                              {"ticker": "BBB", "qty": 1, "cost_basis": 50.0, "market_value": 40.0, "last_price": 40.0}]}
         now = datetime.datetime(2026, 11, 4, 20, 0, tzinfo=datetime.timezone.utc)
-        ch = PR.refresh(snap, fetch=lambda t: {"current_price": {"AAA": 90.0, "BBB": 40.0}[t], "last_trade_time": "2026-11-04T15:00:00"}, now=now)
-        self.assertEqual(ch, ["AAA"])
+        ch = PR.refresh(snap, now=now, get=lambda ts: (dict((t, {"px": {"AAA": 90.0, "BBB": 40.0}[t], "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "ccy": "USD"}) for t in ts), {}))
+        self.assertEqual(ch, ["AAA", "BBB"])          # the price of BBB is the same, but its newer trade time is saved too
         a = snap["positions"][0]
         self.assertEqual((a["market_value"], a["cost_basis"], a["qty"], snap["cash"]), (180.0, 150.0, 2, 100.0))
         self.assertEqual(snap["nav"], 320.0)

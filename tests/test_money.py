@@ -279,26 +279,6 @@ class ConvictionGuard(unittest.TestCase):
         self.assertTrue(str(k.get("by") or k.get("review")) == day, "the review date differs from the standing decision")
 
 
-class ValueIsSharesTimesPrice(unittest.TestCase):
-    # 23 Nov 2026: a share logged at $108 while its quote was $87.64 kept its cost as its value, so the total was $111 too high
-    def snap(self):
-        return {"cash": 0.0, "nav": 1000.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 1000.0}]}
-
-    def test_refresh_saves_a_wrong_value_when_the_price_is_unchanged(self):
-        import prices
-        s = self.snap()
-        changed = prices.refresh(s, fetch=lambda t: {"current_price": 80.0, "last_trade_time": "2026-11-23T21:00:00"})
-        self.assertEqual(changed, ["NEW"])
-        self.assertEqual(s["positions"][0]["market_value"], 800.0)
-        self.assertEqual(s["nav"], 800.0)
-
-    def test_refresh_reports_nothing_when_all_is_right(self):
-        import prices
-        s = self.snap()
-        s["positions"][0]["market_value"] = 800.0
-        self.assertEqual(prices.refresh(s, fetch=lambda t: {"current_price": 80.0}), [])
-
-
 class NightlyRemark(unittest.TestCase):
     def test_remark_uses_shares_times_close_not_the_old_value(self):
         import keeper
@@ -1046,38 +1026,558 @@ class SwapSafety2(unittest.TestCase):
         self.assertGreaterEqual(a["net_cash"], 0.0)
 
 
-class PriceFallback(unittest.TestCase):
-    def test_the_card_date_is_read_with_a_time_after_it(self):
+class LivePrices(unittest.TestCase):
+    # 1 Dec 2026: the first price source was blocked, the spare one worked once a day, and a 13:59 price was stamped 21:00, so it
+    # looked newer than every later price that day. The stamp is now always the time of the trade itself.
+    NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
+
+    def q(self, px, at="2026-12-01T19:09:00Z", ccy="USD", **kw):
+        return dict({"px": px, "at": at, "ccy": ccy}, **kw)
+
+    def go(self, cnbc=None, nasdaq=None, now=None, **pos):
         import prices
-        d = tempfile.mkdtemp()
+        s = {"cash": 100.0, "nav": 900.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-12-01T15:00:00Z"}, **pos)]}
+        ch = prices.refresh(s, now=now or self.NOW, get=lambda ts: ({"NEW": cnbc} if cnbc else {}, {"NEW": nasdaq} if nasdaq else {}))
+        return ch, s["positions"][0], s
+
+    def test_two_sources_that_agree_update_price_value_and_total(self):
+        ch, p, s = self.go(self.q(90.0), self.q(90.1))
+        self.assertEqual((ch, p["last_price"], p["market_value"], s["nav"], p["price_as_of"]), (["NEW"], 90.0, 900.0, 1000.0, "2026-12-01T19:09:00Z"))
+        self.assertTrue("CNBC" in p["price_source"] and "Nasdaq" in p["price_source"])
+
+    def test_a_stamp_in_the_future_never_blocks_a_newer_price(self):
+        ch, p, s = self.go(self.q(90.0), price_as_of="2026-12-01T21:00:00Z")
+        self.assertEqual((ch, p["last_price"], p["price_as_of"]), (["NEW"], 90.0, "2026-12-01T19:09:00Z"))
+
+    def test_prices_move_many_times_a_day(self):
+        import prices
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 1.0, "last_price": 80.0, "market_value": 80.0}]}
+        for n, px in enumerate((81.0, 82.0, 83.0)):
+            at = "2026-12-01T%d:00:00Z" % (15 + n)
+            prices.refresh(s, now=self.NOW, get=lambda ts: ({"NEW": self.q(px, at)}, {}))
+            self.assertEqual((s["positions"][0]["last_price"], s["positions"][0]["price_as_of"]), (px, at))
+
+    def test_bad_quotes_are_refused(self):
+        for bad in (self.q(90.0, "2026-12-01T21:00:00Z"), self.q(90.0, "2026-12-01T14:45:00Z"), self.q(90.0, ccy="EUR"), self.q(0.0), self.q(float("nan")), self.q(90.0, "soon"),
+                    self.q(90.0, None), {"px": "x"}, "text"):
+            ch, p, s = self.go(bad)
+            self.assertEqual((p["last_price"], p["price_as_of"]), (80.0, "2026-12-01T15:00:00Z"), bad)
+            self.assertIn("No fresh price", p["price_note"])
+
+    def test_sources_that_disagree_change_nothing_and_say_so(self):
+        ch, p, s = self.go(self.q(90.0), self.q(95.0))
+        self.assertEqual((ch, p["last_price"], s["nav"]), (["NEW"], 80.0, 900.0))
+        self.assertTrue("$90.00" in p["price_note"] and "$95.00" in p["price_note"])
+        ch, p, s = self.go(self.q(90.0), self.q(90.0), price_note="Sources disagree")
+        self.assertNotIn("price_note", p)
+
+    def test_a_huge_move_needs_both_sources(self):
+        self.assertEqual(self.go(self.q(110.0))[1]["last_price"], 80.0)
+        self.assertEqual(self.go(self.q(110.0), self.q(110.2))[1]["last_price"], 110.0)
+        self.assertEqual(self.go(None, self.q(90.0))[1]["last_price"], 90.0)
+
+    def test_nothing_new_saves_nothing_and_a_wrong_value_is_corrected(self):
+        same = self.q(80.0, "2026-12-01T15:00:00Z")
+        self.assertEqual(self.go(same, same)[0], [])
+        ch, p, s = self.go(same, same, market_value=1000.0)
+        self.assertEqual((ch, p["market_value"], s["nav"]), (["NEW"], 800.0, 900.0))
+        self.assertEqual(self.go(None, None, price_note="No fresh price from CNBC or Nasdaq.")[0], [])
+
+    def test_the_sources_are_read_with_their_own_trade_time(self):
+        import prices
+        c = prices.read_cnbc({"FormattedQuoteResult": {"FormattedQuote": [
+            {"symbol": "NEW", "last": "1,102.63", "last_time": "2026-12-01T14:09:04.772-0500", "currencyCode": "USD"},
+            {"symbol": "SUM", "last": "10.00", "last_time": "2026-07-01T14:09:04.000-0400", "currencyCode": "USD"}, {"symbol": "BAD"}, None]}})
+        self.assertEqual((c["NEW"]["px"], c["NEW"]["at"], c["NEW"]["ccy"]), (1102.63, "2026-12-01T19:09:04Z", "USD"))
+        self.assertEqual((c["SUM"]["at"], sorted(c)), ("2026-07-01T18:09:04Z", ["NEW", "SUM"]))
+
+        def n(when, status="Open", **kw):
+            return prices.read_nasdaq({"data": dict({"marketStatus": status, "primaryData": {"lastSalePrice": "$66.05", "lastTradeTimestamp": when}}, **kw)})
+        self.assertEqual(n("Dec 1, 2026 2:09 PM ET"), {"px": 66.05, "at": "2026-12-01T19:09:00Z", "ccy": "USD"})
+        self.assertEqual(n("Jul 1, 2026 2:09 PM ET")["at"], "2026-07-01T18:09:00Z")         # summer time
+        self.assertEqual([n("Mar 8, 2026 2:09 PM ET")["at"], n("Nov 1, 2026 2:09 PM ET")["at"]], ["2026-03-08T18:09:00Z", "2026-11-01T19:09:00Z"])
+        self.assertIsNone(n("Dec 1, 2026"))                                                  # no time given, so none is made up
+        after = n("Dec 1, 2026 6:00 PM ET", "After-Hours", secondaryData={"lastSalePrice": "$65.00", "lastTradeTimestamp": "Closed at Dec 1, 2026 4:00 PM ET"})
+        self.assertEqual((after["px"], after["at"]), (65.0, "2026-12-01T21:00:00Z"))         # the regular close, not after-hours trading
+        self.assertIsNone(n("Dec 1, 2026 6:00 PM ET", "After-Hours"))
+        self.assertIsNone(prices.read_nasdaq({"data": None}))
+        self.assertEqual(prices.read_cnbc("text"), {})
+
+    def test_only_regular_hours_prices_are_used(self):
+        late = datetime.datetime(2026, 12, 1, 23, 30, tzinfo=datetime.timezone.utc)
+        for at in ("2026-12-01T14:29:00Z", "2026-12-01T21:10:00Z", "2026-12-01T23:00:00Z", "2026-11-28T17:00:00Z"):       # early, late, evening, a Saturday
+            self.assertEqual(self.go(self.q(90.0, at), self.q(90.0, at), now=late, price_as_of="2026-11-25T15:00:00Z")[1]["last_price"], 80.0, at)
+        for at in ("2026-12-01T14:30:00Z", "2026-12-01T21:00:00Z", "2026-12-01T21:01:30Z"):
+            self.assertEqual(self.go(self.q(90.0, at), None, now=late, price_as_of="2026-11-25T15:00:00Z")[1]["last_price"], 90.0, at)
+        summer = datetime.datetime(2026, 7, 1, 19, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(self.go(self.q(90.0, "2026-07-01T13:30:00Z"), None, now=summer, price_as_of=None)[1]["last_price"], 90.0)
+
+    def test_the_comparison_survives_a_newer_saved_time(self):
+        # Nasdaq gives whole minutes, so it can look older than a saved CNBC second: it must still be compared
+        cn, nq = self.q(101.0, "2026-12-01T18:01:10Z"), self.q(130.0, "2026-12-01T18:00:00Z")
+        ch, p, s = self.go(cn, nq, last_price=100.0, market_value=1000.0, price_as_of="2026-12-01T18:00:30Z")
+        self.assertEqual(p["last_price"], 100.0)
+        self.assertIn("Sources disagree", p["price_note"])
+        ch, p, s = self.go(None, self.q(80.5, "2026-12-01T18:00:00Z"), price_as_of="2026-12-01T18:00:30Z")
+        self.assertEqual((ch, p["last_price"], p.get("price_note")), ([], 80.0, None))            # seconds older: nothing new, and no warning
+        ch, p, s = self.go(self.q(90.0), self.q(70.0, "2026-12-01T15:30:00Z"))                    # hours apart cannot be compared
+        self.assertEqual((p["last_price"], p["price_source"]), (90.0, "CNBC only"))
+
+    def test_a_possible_split_is_held_but_a_real_crash_is_not(self):
+        ch, p, s = self.go(self.q(40.0, prev=40.4), self.q(40.0))            # half the saved price, but flat against its own last close
+        self.assertEqual((p["last_price"], p["market_value"]), (80.0, 800.0))
+        self.assertIn("split", p["price_note"])
+        ch, p, s = self.go(self.q(40.0, prev=79.0), self.q(40.0))            # the day's own move is just as large: it is real
+        self.assertEqual((p["last_price"], p.get("price_note")), (40.0, None))
+        ch, p, s = self.go(self.q(200.0, prev=80.0), self.q(200.0))
+        self.assertEqual(p["last_price"], 200.0)
+        ch, p, s = self.go(self.q(40.0), self.q(40.0))                       # no last close to compare with: used, and flagged
+        self.assertEqual(p["last_price"], 40.0)
+        self.assertIn("check", p["price_note"])
+
+    def test_a_real_fall_is_never_hidden(self):
+        # a week without prices: the share is 40% lower, and only a little of that came today
+        ch, p, s = self.go(self.q(48.0, prev=50.5), self.q(48.0), price_as_of="2026-11-24T18:00:00Z")
+        self.assertEqual((p["last_price"], p["market_value"]), (48.0, 480.0))
+        self.assertIn("check", p["price_note"])
+
+    def step(self, s, hours, cnbc, nasdaq):
+        import prices
+        now = self.NOW + datetime.timedelta(hours=hours)
+        at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return prices.refresh(s, now=now, get=lambda ts: ({"NEW": dict(cnbc, at=at)} if cnbc else {}, {"NEW": dict(nasdaq, at=at)} if nasdaq else {}))
+
+    def book(self):
+        return {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-12-01T18:00:00Z"}]}
+
+    def test_every_hold_ends_by_itself_and_the_warning_stays(self):
+        s = self.book()
+        half = self.q(40.0, prev=40.2)
+        self.step(s, 0, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)                  # looks like a 2-for-1 split
+        self.step(s, 23, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)
+        self.step(s, 24.5, half, half)
+        self.assertEqual(s["positions"][0]["last_price"], 40.0)                  # held for a day at most
+        self.step(s, 25, half, half)
+        self.assertIn("share count", s["positions"][0]["price_note"])            # the warning does not vanish at the next update
+        self.step(s, 24.5 + 24 * 6, self.q(41.0, prev=40.0), self.q(41.0))
+        self.assertIsNone(s["positions"][0].get("price_note"))
+
+    def test_one_source_is_believed_after_an_hour(self):
+        s = self.book()
+        for h, want in ((0, 80.0), (0.75, 80.0), (1.1, 50.0)):
+            self.step(s, h, self.q(50.0, prev=51.0), None)
+            self.assertEqual(s["positions"][0]["last_price"], want, h)
+        self.assertIn("one source", s["positions"][0]["price_note"])
+
+    def test_a_changing_reason_never_restarts_the_clock(self):
+        for first in (0, 1):
+            s, n, used = self.book(), self.q(40.0), None
+            for k in range(20):                      # every 15 minutes: both sources ("split"), then Nasdaq alone ("one"), in turn
+                self.step(s, k * 0.25, self.q(40.0, prev=40.2) if k % 2 == first else None, n)
+                if used is None and s["positions"][0]["last_price"] == 40.0:
+                    used = k * 0.25
+            self.assertIsNotNone(used)
+            self.assertLessEqual(used, 1.5)
+            self.assertIn("check", s["positions"][0]["price_note"])
+
+    def test_a_hold_starts_again_after_a_normal_price(self):
+        s = self.book()
+        self.step(s, 0, self.q(50.0), None)
+        self.step(s, 0.5, self.q(80.0), self.q(80.0))
+        self.assertNotIn("price_held", s["positions"][0])
+        self.step(s, 1.2, self.q(50.0), None)
+        self.assertEqual(s["positions"][0]["last_price"], 80.0)
+
+    def test_a_held_price_raises_the_stale_alert(self):
+        import health as H
+        s = self.book()
+        self.step(s, 0, self.q(90.0), self.q(95.0))
+        self.assertEqual(s["prices_as_of"], "2026-12-01T18:00:00Z")              # the held share's own time, not the time of the run
+        item = [d for d in H.DATA if d["id"] == "prices"][0]
+        self.assertTrue(H.judge_data(item, s["prices_as_of"], datetime.datetime(2026, 12, 1, 20, 0, tzinfo=datetime.timezone.utc))["stale"])
+
+    def test_after_hours_on_a_half_day_is_refused(self):
+        now = datetime.datetime(2026, 12, 24, 20, 0, tzinfo=datetime.timezone.utc)
+        for at, want in (("2026-12-24T18:00:00Z", 90.0), ("2026-12-24T19:00:00Z", 80.0)):
+            self.assertEqual(self.go(self.q(90.0, at), self.q(90.0, at), now=now, price_as_of="2026-12-23T21:00:00Z")[1]["last_price"], want)
+
+    def test_one_bad_share_count_does_not_stop_the_others(self):
+        import prices
+        for bad in ("abc", float("nan"), -1, 0, [], True):
+            s = {"cash": 0.0, "positions": [{"ticker": "BAD", "qty": bad, "last_price": 5.0, "market_value": 5.0}, {"ticker": "NEW", "qty": "10", "last_price": 80.0, "market_value": 800.0}]}
+            self.assertEqual(prices.refresh(s, now=self.NOW, get=lambda ts: ({"NEW": self.q(90.0), "BAD": self.q(9.0)}, {})), ["NEW"])
+            self.assertEqual((s["positions"][0]["market_value"], s["positions"][1]["market_value"], s["nav"]), (5.0, 900.0, 905.0))
+
+    def test_a_slow_source_never_holds_up_the_job(self):
+        import prices
+        old, calls = prices.fetch, []
+
+        def down(url):
+            calls.append(url)
+            raise OSError("timed out")
         try:
-            os.makedirs(os.path.join(d, "research", "cards"))
-            json.dump({"quote": {"price": 91.88, "as_of": "Nov 7, 2026, 4:00 PM"}}, open(os.path.join(d, "research", "cards", "NEW.json"), "w"))
-            old, prices.ROOT = prices.ROOT, d
-            self.assertEqual(prices.card_price("NEW"), (91.88, "2026-11-07"))
+            prices.fetch = down
+            self.assertEqual(prices.sources(["T%d" % n for n in range(30)]), ({}, {}))
+            self.assertLessEqual(len(calls), 4)                              # CNBC once, then Nasdaq stops after three failures
+            calls.clear()
+            prices.fetch = lambda url: calls.append(url) or {"FormattedQuoteResult": {"FormattedQuote": [
+                {"symbol": t, "last": "5", "last_time": "2026-12-01T14:09:04.772-0500", "currencyCode": "USD"} for t in ("AAA", "BBB")]}}
+            got = prices.quotes(["AAA", "BBB"], now=self.NOW)
+            self.assertEqual((sorted(got), len(calls)), (["AAA", "BBB"], 1))  # the change check reads all shares in one request
         finally:
-            prices.ROOT = old
+            prices.fetch = old
+        with open(os.path.join(HERE, "..", "ops", "engine", "changes.py"), encoding="utf-8") as f:
+            self.assertIn("P.quotes(", f.read())
+        with open(os.path.join(HERE, "..", "ops", "engine", "prices.py"), encoding="utf-8") as f:
+            self.assertNotIn("exthrs", f.read())
+
+    def test_the_nightly_close_clears_an_old_warning(self):
+        import keeper
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-20T21:00:00Z", "price_note": "old", "price_source": "CNBC only"}]}
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertEqual((s["positions"][0].get("price_note"), s["positions"][0]["price_source"]), (None, "Daily close"))
+
+    def test_one_quote_for_the_other_jobs_uses_the_same_checks(self):
+        import prices
+        old = prices.sources
+        try:
+            prices.sources = lambda ts: ({}, {"NEW": self.q(66.0)})
+            self.assertEqual(prices.quote("NEW", now=self.NOW), (66.0, "2026-12-01T19:09:00Z"))
+            prices.sources = lambda ts: ({"NEW": self.q(66.0)}, {"NEW": self.q(70.0)})
+            self.assertEqual(prices.quote("NEW", now=self.NOW), (None, None))
+            prices.sources = lambda ts: ({}, {})
+            self.assertEqual(prices.quote("NEW", now=self.NOW), (None, None))
+        finally:
+            prices.sources = old
+
+
+def job_file_faults(text):
+    """Step lines that fall outside their job (a few spaces lost make the whole job file invalid). Standard library only."""
+    bad, inside, block = [], False, None
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        pad = len(line) - len(line.lstrip())
+        if line.rstrip() == "    steps:":
+            inside, block = True, None
+            continue
+        if inside and re.fullmatch(r"  [A-Za-z][A-Za-z0-9_-]*:", line.rstrip()):          # the next job
+            inside = False
+        if not inside or (block is not None and pad > block):
+            continue
+        block = None
+        step = line.lstrip()
+        if pad < 6 or chr(9) in line[:pad] or (not step.startswith("#") and (pad not in (6, 8, 10, 12) or (pad == 6 and not step.startswith("- ")))):
+            bad.append("line %d: %s" % (n, step[:50]))
+        if re.search(r": *[|>][-+]?$", line.rstrip()):
+            block = pad
+    return bad
+
+
+class JobFilesKeepTheirShape(unittest.TestCase):
+    # 1 Dec 2026: a step lost four spaces in every line, so the whole engine file was invalid, and every other test still passed
+    def test_every_step_line_stays_inside_its_job(self):
+        folder = os.path.join(HERE, "..", ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                self.assertEqual(job_file_faults(f.read()), [], name)
+
+    def test_lost_spaces_are_found(self):
+        with open(os.path.join(HERE, "..", ".github", "workflows", "engine.yml"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        i = next(k for k, x in enumerate(lines) if "- name: Apply the closing prices" in x)
+        j = next(k for k, x in enumerate(lines) if k > i and "- name:" in x)
+        broken = lines[:i + 1] + [x[4:] for x in lines[i + 1:j]] + lines[j:]
+        self.assertTrue(job_file_faults(chr(10).join(broken)))
+
+
+class TheEngineNeverOverwritesTheBooks(unittest.TestCase):
+    # 1 Dec 2026: the engine saved its own minutes-old copy of the books, and its lines won over a deposit logged meanwhile
+    def read(self, name):
+        with open(os.path.join(HERE, "..", ".github", "workflows", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_no_job_replays_an_old_copy_of_the_books(self):
+        folder = os.path.join(HERE, "..", ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            for line in self.read(name).split("\n"):
+                if "git add" in line and "treasury" in line:
+                    self.assertEqual(line.split("git add", 1)[1].strip(), "-A treasury/snapshot.json", name)
+                self.assertFalse("git add" in line and re.search(r"git add (-A )?([.]|-A)\s*$", line.strip()), name)
+
+    def test_the_engine_marks_the_newest_books_in_its_own_step(self):
+        y = self.read("engine.yml")
+        step = y[y.index("- name: Apply the closing prices to the newest books"):]
+        step = step[:step.index("- name:", 10)]
+        a, b, c = step.index("git reset -q --hard origin/main"), step.index("keeper.py mark"), step.index("git push -q origin HEAD:main")
+        self.assertTrue(a < b < c)
+        self.assertNotIn("rebase", step)
+
+    def mark(self, saved, close, now, **kw):
+        import keeper
+        s = {"cash": 5.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "cost_basis": 1.0, "last_price": 89.0, "market_value": 890.0, "price_as_of": saved}, **kw)]}
+        return keeper.remark(s, {"NEW": close}, now), s["positions"][0], s
+
+    def test_an_unfinished_day_is_never_used_as_a_close(self):
+        for now in ("2026-12-01T19:30:00Z", "2026-12-01T21:10:00Z"):
+            ch, p, s = self.mark("2026-12-01T19:00:00Z", ("2026-12-01", 95.0), now)
+            self.assertEqual((ch, p["last_price"], p["price_as_of"]), ([], 89.0, "2026-12-01T19:00:00Z"), now)
+
+    def test_a_finished_close_repairs_an_earlier_price_but_not_the_real_close(self):
+        ch, p, s = self.mark("2026-12-01T20:30:00Z", ("2026-12-01", 95.0), "2026-12-01T21:40:00Z")
+        self.assertEqual((ch, p["last_price"], s["nav"], s["cash"], p["qty"], p["cost_basis"]), (["NEW"], 95.0, 955.0, 5.0, 10.0, 1.0))
+        self.assertEqual(self.mark("2026-12-01T21:00:03Z", ("2026-12-01", 95.0), "2026-12-01T21:40:00Z")[1]["last_price"], 89.0)
+        self.assertEqual(self.mark("2026-07-01T20:00:02Z", ("2026-07-01", 95.0), "2026-07-01T21:40:00Z")[1]["last_price"], 89.0)   # summer close
+
+    def test_a_false_future_stamp_does_not_block_the_close_and_the_close_gets_its_real_time(self):
+        ch, p, s = self.mark("2026-12-02T21:00:00Z", ("2026-12-01", 95.0), "2026-12-02T06:40:00Z")
+        self.assertEqual((p["last_price"], p["price_as_of"]), (95.0, "2026-12-01T21:00:00Z"))
+        self.assertEqual(self.mark("2026-06-30T20:00:00Z", ("2026-07-01", 95.0), "2026-07-01T21:40:00Z")[1]["price_as_of"], "2026-07-01T20:00:00Z")
+
+    def test_mark_changes_only_the_prices_of_the_books_it_is_given(self):
+        import keeper
+        d, old = tempfile.mkdtemp(), (keeper.ROOT, keeper.last_close, keeper.now_iso)
+        try:
+            os.makedirs(os.path.join(d, "treasury"))
+            p = os.path.join(d, "treasury", "snapshot.json")
+            with open(p, "w") as f:
+                json.dump({"cash": 777.0, "prices_requests": ["prices-1"], "positions": [{"ticker": "NEW", "qty": 2.0, "last_price": 80.0, "market_value": 160.0, "price_as_of": "2026-11-30T15:00:00Z"}]}, f)
+            keeper.ROOT, keeper.last_close, keeper.now_iso = d, (lambda t: ("2026-12-01", 90.0)), (lambda: "2026-12-01T21:40:00Z")
+            keeper.mark()
+            with open(p) as f:
+                s = json.load(f)
+            self.assertEqual((s["cash"], s["prices_requests"], s["positions"][0]["market_value"], s["nav"]), (777.0, ["prices-1"], 180.0, 957.0))
+            self.assertEqual(os.listdir(d), ["treasury"])
+        finally:
+            keeper.ROOT, keeper.last_close, keeper.now_iso = old
             shutil.rmtree(d)
 
-    def test_a_second_source_price_keeps_its_own_day(self):
-        import prices
-        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-23T23:00:00Z"}]}
-        prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27"))
-        self.assertTrue(s["positions"][0]["price_as_of"].startswith("2026-11-27"))
 
-    # 29 Nov 2026: the delayed-quote source had no ANT, so its value stayed at the 23 Nov price while shown as live
-    def test_a_newer_second_source_price_is_used(self):
-        import prices
-        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-23T23:00:00Z"}]}
-        ch = prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27"))
-        self.assertEqual(ch, ["NEW"])
-        self.assertEqual(s["positions"][0]["market_value"], 900.0)
-        self.assertIn("Nasdaq", s["positions"][0]["price_source"])
+class DayChangeFromTheRealClose(unittest.TestCase):
+    # 1 Dec 2026: the day change started from yesterday's last saved value, and that had used frozen prices
+    NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
 
-    def test_an_older_second_source_price_is_ignored(self):
+    def go(self, c, n=None, **pos):
         import prices
-        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-28T21:00:00Z"}]}
-        self.assertEqual(prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27")), [])
+        s = {"cash": 0.0, "positions": [dict({"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-30T15:00:00Z"}, **pos)]}
+        prices.refresh(s, now=self.NOW, get=lambda ts: ({"NEW": c} if c else {}, {"NEW": n} if n else {}))
+        return s["positions"][0]
+
+    def q(self, **kw):
+        return dict({"px": 82.0, "at": "2026-12-01T19:09:00Z", "ccy": "USD"}, **kw)
+
+    def test_the_last_close_is_saved_with_the_price_it_belongs_to(self):
+        self.assertEqual(self.go(self.q(prev=81.0), self.q())["prev_close"], 81.0)
+
+    def test_a_last_close_is_never_carried_into_another_day(self):
+        self.assertNotIn("prev_close", self.go(None, self.q(), prev_close=79.0))                                          # yesterday's
+        self.assertEqual(self.go(None, self.q(), prev_close=81.0, price_as_of="2026-12-01T15:00:00Z")["prev_close"], 81.0)  # the same day's
+        self.assertNotIn("prev_close", self.go(self.q(prev=None), self.q(), prev_close=79.0))
+
+    def test_a_held_price_keeps_its_own_last_close(self):
+        p = self.go(self.q(px=90.0, prev=81.0), self.q(px=95.0), prev_close=79.0)
+        self.assertEqual((p["last_price"], p["prev_close"]), (80.0, 79.0))
+
+    def test_the_nightly_close_does_not_keep_an_older_last_close(self):
+        import keeper
+        s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-20T21:00:00Z", "prev_close": 79.0}]}
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertNotIn("prev_close", s["positions"][0])
+        s["positions"][0].update(price_as_of="2026-11-23T20:59:00Z", prev_close=88.0, last_price=89.9)      # the same day: the evening still shows its change
+        keeper.remark(s, {"NEW": ("2026-11-23", 90.0)}, "2026-11-23T22:00:00Z")
+        self.assertEqual((s["positions"][0]["last_price"], s["positions"][0].get("prev_close")), (90.0, 88.0))
+
+    def test_the_portfolio_screen_uses_both(self):
+        with open(os.path.join(HERE, "..", "mc", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertTrue("function dayChange(" in js and "prev_close" in js and "function liveRanges(" in js and "function newestPrice(" in js)
+
+
+class UpdateOnPressAndWhenNeeded(unittest.TestCase):
+    # Ben, 1 Dec 2026: the portfolio updates when he presses the button, and otherwise only when it is needed
+    NOW = datetime.datetime(2026, 12, 1, 19, 10, tzinfo=datetime.timezone.utc)
+
+    def snap(self, px=100.0, at="2026-12-01T18:55:00Z", **kw):
+        return {"cash": 0.0, "nav": 2 * px, "prices_as_of": at, "positions": [
+            dict({"ticker": t, "qty": 1.0, "last_price": px, "market_value": px, "price_as_of": at}, **kw) for t in ("AAA", "BBB")]}
+
+    def need(self, new, old=None, now=None):
+        import prices
+        return prices.needed(old or self.snap(), new, now or self.NOW)
+
+    def test_a_small_recent_move_is_not_saved(self):
+        self.assertIsNone(self.need(self.snap(100.4, "2026-12-01T19:09:00Z")))
+
+    def test_what_needs_an_update(self):
+        one = self.snap(at="2026-12-01T19:09:00Z")
+        one["positions"][0].update(last_price=101.0, market_value=101.0)
+        self.assertIn("1%", self.need(one))
+        self.assertIn("total", self.need(self.snap(100.6, "2026-12-01T19:09:00Z")))
+        self.assertIn("warning", self.need(self.snap(price_note="x")))
+        self.assertIn("warning", self.need(self.snap(), self.snap(price_note="x")))
+        self.assertIn("warning", self.need(self.snap(price_held={"why": "one"})))
+        self.assertIn("hour", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(at="2026-12-01T18:05:00Z")))
+        for bad in ("2026-12-01T21:00:00Z", None, "soon"):
+            self.assertIn("time", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(at=bad)))
+        self.assertIn("value", self.need(self.snap(at="2026-12-01T19:09:00Z"), self.snap(market_value=90.0)))
+
+    def test_new_figures_inside_the_same_warning_are_not_a_new_warning(self):
+        def with_note(n, **kw):
+            return self.snap(price_note="Sources disagree (CNBC $%s, Nasdaq $95.00), so the older price is kept." % n, **kw)
+        self.assertIsNone(self.need(with_note("90.10"), with_note("1,090.00")))
+        self.assertIsNone(self.need(self.snap(price_held={"why": "split", "since": "a"}), self.snap(price_held={"why": "one", "since": "a"})))
+        self.assertIn("warning", self.need(self.snap(price_note="No fresh price from CNBC or Nasdaq."), with_note("90.10")))
+
+    def test_an_old_price_with_nothing_newer_is_not_saved_again_and_again(self):
+        old = self.snap(at="2026-12-01T16:00:00Z")
+        self.assertIsNone(self.need(self.snap(at="2026-12-01T16:00:00Z"), old))
+
+    def test_the_closing_price_is_saved_once(self):
+        late = datetime.datetime(2026, 12, 1, 21, 12, tzinfo=datetime.timezone.utc)
+        self.assertIn("closing", self.need(self.snap(100.1, "2026-12-01T21:00:02Z"), self.snap(at="2026-12-01T20:45:00Z"), late))
+        self.assertIsNone(self.need(self.snap(100.1, "2026-12-01T21:00:05Z"), self.snap(at="2026-12-01T21:00:02Z"), late))
+
+    def run_job(self, quotes, request=None, now=None, old=None):
+        import prices
+        d, keep = tempfile.mkdtemp(), (prices.ROOT, prices.sources, prices.clock)
+        try:
+            for x in ("treasury", "requests"):
+                os.makedirs(os.path.join(d, x))
+            p = os.path.join(d, "treasury", "snapshot.json")
+            with open(p, "w") as f:
+                json.dump(old or self.snap(), f)
+            for r in request or []:
+                with open(os.path.join(d, "requests", r), "w") as f:
+                    f.write("{}")
+            prices.ROOT, prices.sources, prices.clock = d, (lambda ts, missing_only=False: quotes), (lambda: now or self.NOW)
+            changed = prices.run()
+            with open(p) as f:
+                return changed, json.load(f), os.listdir(os.path.join(d, "requests"))
+        finally:
+            prices.ROOT, prices.sources, prices.clock = keep
+            shutil.rmtree(d)
+
+    def q(self, px):
+        x = dict((t, {"px": px, "at": "2026-12-01T19:09:00Z", "ccy": "USD"}) for t in ("AAA", "BBB"))
+        return x, x
+
+    def test_a_press_always_updates_and_says_which_press_it_answered(self):
+        two = ["prices-20261201T190800Z-ab12c", "prices-20261201T190930Z"]
+        ch, s, left = self.run_job(self.q(100.1), [x + ".json" for x in two], old=dict(self.snap(), prices_requests=["prices-%d" % n for n in range(30)]))
+        self.assertEqual((s["positions"][0]["last_price"], s["prices_requests"][-2:], s["prices_checked"], left), (100.1, two, "2026-12-01T19:10:00Z", []))
+        self.assertEqual(len(s["prices_requests"]), 20)
+        self.assertEqual(self.run_job(self.q(100.1), ["prices-1.json"], old=dict(self.snap(), prices_requests="damaged"))[1]["prices_requests"], ["prices-1"])
+        ch, s, left = self.run_job(self.q(100.1))                       # the same small move without a press
+        self.assertEqual((ch, s["positions"][0]["last_price"], "prices_request" in s), ([], 100.0, False))
+        self.assertNotIn("prices_requests", s)
+
+    def test_a_press_is_answered_even_with_no_prices_or_a_closed_market(self):
+        night = datetime.datetime(2026, 12, 1, 23, 50, tzinfo=datetime.timezone.utc)
+        ch, s, left = self.run_job(({}, {}), ["prices-20261201T235000Z.json"], night)
+        self.assertEqual((s["prices_requests"], left, s["positions"][0]["last_price"]), (["prices-20261201T235000Z"], [], 100.0))
+
+    def test_an_odd_request_name_is_never_copied_into_the_books(self):
+        ch, s, left = self.run_job(self.q(100.1), ["prices-<b>.json"] if os.name != "nt" else ["prices-bad name.json"])
+        self.assertEqual((s["prices_requests"], left), ([], []))
+
+    def test_the_button_waits_for_its_own_result_on_both_portfolio_screens(self):
+        def read(*p):
+            with open(os.path.join(HERE, "..", *p), encoding="utf-8") as f:
+                return f.read()
+        js = read("mc", "p18.js")
+        for x in ("prices_requests", "indexOf(id)", "Math.random", "v-map", "p18-pf", "Update prices now"):
+            self.assertIn(x, js)
+        self.assertNotIn("Cboe", js)
+        self.assertIn('id="p18-pf"', read("index.html"))
+        y = read(".github", "workflows", "prices.yml")
+        self.assertTrue("git add -A requests" in y and "engine.yml -f quick=1" in y)
+
+
+class StalePricesAreReported(unittest.TestCase):
+    # 1 Dec 2026: the books were written often, so they looked fresh while every price in them was hours old
+    def test_the_age_of_the_prices_is_judged_not_the_age_of_the_file(self):
+        import health as H
+        item = [d for d in H.DATA if d["id"] == "prices"][0]
+        self.assertEqual((item["path"], item["key"]), ("treasury/snapshot.json", "prices_as_of"))
+
+        def at(h, m=0, day=1):
+            return datetime.datetime(2026, 12, day, h, m, tzinfo=datetime.timezone.utc)
+        self.assertTrue(H.judge_data(item, "2026-12-01T13:59:00Z", at(16))["stale"])
+        self.assertFalse(H.judge_data(item, "2026-12-01T18:50:00Z", at(19))["stale"])
+        self.assertFalse(H.judge_data(item, "2026-11-30T21:00:00Z", at(9))["stale"])          # before the US market opens
+        self.assertTrue(H.judge_data(item, "2026-12-01T21:00:00Z", at(19))["stale"])          # a time in the future is wrong, not fresh
+        self.assertTrue(H.judge_data(item, None, at(19))["stale"])
+        # US market holidays and the afternoon of a half day are quiet
+        self.assertFalse(H.judge_data(item, "2026-12-24T18:00:00Z", at(19, day=25))["stale"])
+        self.assertFalse(H.judge_data(item, "2026-12-24T18:00:00Z", at(20, day=24))["stale"])
+        self.assertTrue(H.judge_data(item, "2026-12-24T14:35:00Z", at(17, day=24))["stale"])
+        self.assertEqual([sum(d.startswith(y) for d in H.CLOSED) for y in ("2027", "2028")], [10, 0])
+        self.assertEqual(H.read_date({"as_of": "a", "prices_as_of": "b"}, item), "b")
+        self.assertEqual(H.read_date({"as_of": "a"}, {"id": "x"}), "a")
+
+
+class ChangeCheckIsNeverBlind(unittest.TestCase):
+    # from 23 Nov to 1 Dec 2026 no price could be read, and "could not check" was saved as "nothing changed", so the pipeline skipped
+    def test_no_readable_price_counts_as_a_change(self):
+        import changes
+        d, old = tempfile.mkdtemp(), changes.ROOT
+        try:
+            changes.ROOT = d
+            for rel, x in (("digests/latest.json", {"as_of": "2026-12-01T06:20:00Z", "technicals": {"NEW": {"price": 100.0}, "TWO": {"price": 50.0}, "SIX": {"price": 50.0}}}),
+                           ("treasury/snapshot.json", {"positions": [{"ticker": "NEW"}]}), ("state/known_companies.json", {"tickers": ["TWO", "SIX"]})):
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                with open(os.path.join(d, rel), "w") as f:
+                    json.dump(x, f)
+            blind = changes.check(self_now(), lambda t: (None, None))
+            self.assertTrue(blind["changed"] and "could not be read" in blind["reasons"][0])
+            half = changes.check(self_now(), lambda t: (100.0, "x") if t == "NEW" else (None, None))
+            self.assertTrue(half["changed"])                         # more than half missing is blind too
+            full = changes.check(self_now(), lambda t: (100.0 if t == "NEW" else 50.0, "x"))
+            self.assertFalse(full["changed"])
+            self.assertTrue(changes.check(self_now(), lambda t: (103.0 if t == "NEW" else 50.0, "x"))["changed"])
+        finally:
+            changes.ROOT = old
+            shutil.rmtree(d)
+
+
+def self_now():
+    return datetime.datetime(2026, 12, 1, 19, 0, tzinfo=datetime.timezone.utc)
+
+
+class MonthlyMoney(unittest.TestCase):
+    # Ben, 1 Dec 2026: after he had logged the month's deposit, the app still planned the same 120,000 HUF as new money
+    PLAN = {"amount": 120000, "currency": "HUF", "frequency": "monthly"}
+
+    def state(self, *entries, **kw):
+        led = {"entries": [dict({"status": "applied", "action": "deposit", "at": "2026-12-01T16:18:55Z", "usd": 350.0}, **e) for e in entries]}
+        return A.month_status(kw.get("plan", self.PLAN), led, kw.get("fx", 340.0), datetime.date(2026, 12, 1))
+
+    def test_a_logged_deposit_counts_as_this_months_money(self):
+        x = self.state({})
+        self.assertEqual((x["added"], x["usd"], x["on"], x["expected_usd"]), (True, 350.0, "2026-12-01", 352.94))
+
+    def test_only_this_months_real_deposits_count(self):
+        for e in ({"usd": 24.0}, {"at": "2026-11-30T10:00:00Z"}, {"status": "rejected"}, {"undone_by": "x"}, {"action": "cash"}, {"usd": None}):
+            self.assertFalse(self.state(e)["added"], e)
+        self.assertTrue(self.state({"usd": 200.0}, {"usd": 150.0})["added"])
+        self.assertFalse(self.state({}, {"action": "withdraw", "usd": 300.0})["added"])
+
+    def test_nothing_is_ever_added_by_the_date_alone(self):
+        self.assertFalse(self.state()["added"])
+        self.assertIsNone(self.state(plan={}))
+        self.assertFalse(self.state({}, fx=None)["added"])          # no exchange rate: it cannot be checked
+
+    def test_money_already_added_is_not_planned_or_promised_again(self):
+        c = ctx(monthly_huf=120000, monthly_usd=350.0)
+        c["month"] = {"added": True, "usd": 350.0, "on": "2026-12-01", "expected_usd": 352.94}
+        self.assertIsNone(A.month_plan(c))
+        c["month"] = {"added": False}
+        self.assertTrue(A.month_plan(c))
+        with open(os.path.join(HERE, "..", "mc", "p11.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertTrue('data-act="deposit"' in js and "already in your cash" in js and "If you just recorded it" in js and "no exchange rate" in js)
 
 
 class PublicRepo(unittest.TestCase):

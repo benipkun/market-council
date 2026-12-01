@@ -52,8 +52,13 @@ return '<div class="gap" style="display:flex;flex-wrap:wrap;gap:6px;align-items:
 '<input id="p11-amt" type="text" inputmode="decimal" placeholder="amount" style="width:110px;min-height:40px"> <select id="p11-cur" style="min-height:40px"><option>HUF</option><option>USD</option></select>'+
 '<button class="btn sm" data-p11="amt">now?</button></div>'+
 '<div class="gap" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span style="font-size:12.5px">Should I sell</span><select id="p11-t" style="min-height:40px">'+held.map(function(t){return "<option>"+esc(t)+"</option>";}).join("")+'</select>'+
-'<button class="btn sm" data-p11="sell">?</button>'+(inp.monthly_huf?'<button class="btn sm" data-p11="month">This month\'s '+Number(inp.monthly_huf).toLocaleString("en-US")+' HUF</button>':"")+'</div>'+
+'<button class="btn sm" data-p11="sell">?</button>'+"</div>"+monthBox(a,inp)+
 (note?'<div class="src">'+esc(note)+'</div>':"");}
+function monthBox(a,inp){if(!inp.monthly_huf)return "";var m=a.month||{},h=Number(inp.monthly_huf).toLocaleString("en-US")+" HUF",st='<div class="src gap" style="white-space:normal">',now=new Date().toISOString().slice(0,7);
+/* the status belongs to the month it was worked out in: on the 1st, last month's deposit must not count */
+if(m.added&&String(m.on||"").slice(0,7)===now)return st+"<b>This month's "+h+" is already in your cash:</b> "+(MC.pfVisible()?"$"+Number(m.usd).toFixed(2)+" ":"")+"added on "+esc(M.sd(m.on))+". Today's list already uses it.</div>";
+return st+(a.month&&m.expected_usd==null?"<b>The app cannot check this month's "+h+" right now</b> (no exchange rate). ":"<b>This month's "+h+" has not been added yet</b>, as of the last update. ")+"It never goes in by itself. Once the dollars are in your broker, record the exact amount. If you just recorded it, wait for the next update and do not send it again."+(m.usd>0&&String(m.on||"").slice(0,7)===now&&MC.pfVisible()?" Added so far: $"+Number(m.usd).toFixed(2)+".":"")+'</div><div class="gap" style="display:flex;flex-wrap:wrap;gap:6px">'+
+'<button class="btn sm" data-log="1" data-act="deposit">Record the deposit</button>'+((a.monthly_answer||[]).length&&!m.added?'<button class="btn sm" data-p11="month">Show buying ideas for it</button>':"")+"</div>";}
 function finalBlk(a){var f=a.final;if(!f)return "";var ls=f.lines||[];
 return '<div class="q" style="margin-top:6px;border-left:4px solid var(--ac);padding-left:10px"><div style="font-size:18px;font-weight:800;color:var(--tx)">'+esc(f.headline)+(f.stale?' <span class="stg stale">STALE</span>':"")+'</div>'+
 (f.reason?'<div style="font-size:13px;margin-top:4px;white-space:normal">'+esc(f.reason)+'</div>':"")+ls.map(function(x){return '<div style="font-size:13px;margin-top:6px;white-space:normal;color:var(--tx)">'+esc(x)+'</div>';}).join("")+

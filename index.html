@@ -376,6 +376,7 @@ remembered only in this browser.
 <div class="row" style="margin-top:12px"><button class="btn" id="pf-show">Show my portfolio on this device</button></div>
 </div>
 </div>
+<div id="p18-pf"></div>
 <div id="pf-body" hidden>
 <div class="sh"><h2>Overview</h2>
 <div class="seg sm" id="ccy" style="width:128px"><button data-v="USD" aria-pressed="true">USD</button><button data-v="HUF" aria-pressed="false">HUF</button></div>
@@ -858,7 +859,8 @@ return '<div class="prow"><div class="prh"><span class="tk">'+esc(p.ticker)+'</s
 '<div class="prm"><span>'+pn.toFixed(1)+'% of total</span><span class="mono '+(pl>=0?"up":"dn")+'">'+money(pl,true)+
 (plp!=null?" ("+pct(plp)+")":"")+'</span></div>'+
 '<div class="prm"><span>paid '+money(c)+' in all'+(p.last_price!=null?" &middot; now "+usd(p.last_price)+" a share":"")+'</span>'+
-'<span>'+(p.price_as_of?"priced "+ago(p.price_as_of):"")+'</span></div>'+
+'<span>'+(p.price_as_of?(Date.parse(p.price_as_of)>Date.now()+120000?"price time not known":"priced "+ago(p.price_as_of)):"")+'</span></div>'+
+(p.price_note?'<div class="msg warn">'+esc(p.price_note)+'</div>':"")+
 '<div class="pact"><button class="btn sm" data-log="1" data-t="'+esc(p.ticker)+'" data-act="buy">Bought more</button>'+
 '<button class="btn sm" data-log="1" data-t="'+esc(p.ticker)+'" data-act="sell">Sold some</button></div></div>';
 }).join(""):'<div class="prow fl">No positions recorded.</div>')+

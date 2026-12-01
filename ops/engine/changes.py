@@ -27,17 +27,20 @@ def rj(rel, d=None):
 
 def check(now=None, quote=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    quote = quote or P.quote
     dig = rj("digests/latest.json", {}) or {}
     since = str(dig.get("as_of") or "")
     tech = dig.get("technicals") or {}
     held = set(p.get("ticker") for p in (rj("treasury/snapshot.json", {}) or {}).get("positions") or [] if p.get("ticker"))
     watch = set(str(x.get("ticker") if isinstance(x, dict) else x) for x in (rj("state/known_companies.json", {}) or {}).get("tickers") or [])
-    reasons, moves, checked = [], {}, []
+    reasons, moves, checked, wanted = [], {}, [], 0
+    if not quote:
+        got = P.quotes(held | watch, now)          # one request for all shares, so a slow source cannot use up the job's time
+        quote = lambda t: got.get(t) or (None, None)
     for t in sorted(held | watch):
         then = (tech.get(t) or {}).get("price")
         if not then:
             continue
+        wanted += 1
         try:
             px = float(quote(t)[0] or 0)
         except Exception:
@@ -49,6 +52,9 @@ def check(now=None, quote=None):
         moves[t] = round(m, 4)
         if abs(m) >= (MOVE_HELD if t in held else MOVE_WATCH):
             reasons.append("%s %s %.1f%% since the last cycle (%s)" % (t, "up" if m > 0 else "down", 100 * abs(m), "held" if t in held else "watched"))
+    # "could not check" is not "nothing changed" (1 Dec 2026: no price was readable for a week and every cycle was skipped)
+    if len(checked) * 2 < wanted:
+        reasons.append("%d of %d prices could not be read, so a change cannot be ruled out" % (wanted - len(checked), wanted))
     for r in (rj("state/earnings.json", {}) or {}).get("calendar") or []:
         d = str(r.get("date") or "")
         if r.get("ticker") in held | watch and since[:10] <= d <= now.strftime("%Y-%m-%d"):
