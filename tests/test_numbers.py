@@ -413,7 +413,7 @@ class AllInDollars(dict):
         return True
 
     def get(self, t, default=None):
-        return {"ccy": "USD", "px": None, "at": None}
+        return {"ccy": "USD", "kind": "stock", "px": None, "at": None}
 
 
 class Actions(unittest.TestCase):

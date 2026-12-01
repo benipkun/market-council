@@ -418,7 +418,7 @@ def topic_answer(q, facts):
             # the same reason as the top of TODAY, word for word (board issue I38, 11 Nov 2026)
             r = short_reason(fin["reason"])
             return {"answer": "Because " + r[0].lower() + r[1:], "why": [fin["reason"]],
-                    "would_change": "A signal reaching 20 paper ideas at the three-month mark that beat the S&P 500 fund after fees, or at least $100 of free cash for the core fund.",
+                    "would_change": "A signal reaching 20 paper ideas at the three-month mark that beat the S&P 500 fund after fees.",
                     "evidence": "The same answer as the top of TODAY."}
         return {"answer": "Because no idea beats the same money in the index fund after fees right now.", "why": [x.strip() for x in lines[0].replace("HOLD: do nothing today. ", "").split("; ")[:3] if x.strip()],
                 "would_change": "An idea whose expected result after fees beats the index fund.", "evidence": "The action list's own rule; the checks behind ideas are unproven so far."}

@@ -1086,7 +1086,7 @@ class LivePrices(unittest.TestCase):
 
         def n(when, status="Open", **kw):
             return prices.read_nasdaq({"data": dict({"marketStatus": status, "primaryData": {"lastSalePrice": "$66.05", "lastTradeTimestamp": when}}, **kw)})
-        self.assertEqual(n("Dec 1, 2026 2:09 PM ET"), {"px": 66.05, "at": "2026-12-01T19:09:00Z", "ccy": "USD"})
+        self.assertEqual(n("Dec 1, 2026 2:09 PM ET"), {"px": 66.05, "at": "2026-12-01T19:09:00Z", "ccy": "USD", "kind": None})
         self.assertEqual(n("Jul 1, 2026 2:09 PM ET")["at"], "2026-07-01T18:09:00Z")         # summer time
         self.assertEqual([n("Mar 8, 2026 2:09 PM ET")["at"], n("Nov 1, 2026 2:09 PM ET")["at"]], ["2026-03-08T18:09:00Z", "2026-11-01T19:09:00Z"])
         self.assertIsNone(n("Dec 1, 2026"))                                                  # no time given, so none is made up
@@ -1249,7 +1249,7 @@ class LivePrices(unittest.TestCase):
 class StocksOnlyInDollars(unittest.TestCase):
     # Ben, 1 Dec 2026: "no bonds, no ETFs. It's out of the thinking" and "I do not hold euros ... only USD"
     def q(self, px=100.0, ccy="USD", **kw):
-        return {"NEW": dict({"px": px, "at": "2026-12-01T19:00:00Z", "ccy": ccy}, **kw)}
+        return {"NEW": dict({"px": px, "at": "2026-12-01T19:00:00Z", "ccy": ccy, "kind": "stock"}, **kw)}
 
     def buys(self, acts):
         return [A.act_ticker(a) for a in acts if a["type"] in ("BUY", "SWAP")]
@@ -1284,6 +1284,47 @@ class StocksOnlyInDollars(unittest.TestCase):
             self.assertEqual(self.buys(acts), [], quotes)
             self.assertIn("US dollars", " ".join(cands[0]["held_back"]))
 
+    def test_only_a_confirmed_company_share_becomes_a_ticket(self):
+        # a list of funds can never be complete, so the share itself must be confirmed by a price source
+        for kind in ("fund", None, "", "other", ["stock"]):
+            acts, cands = A.today(ctx(quotes=self.q(kind=kind)))
+            self.assertEqual(self.buys(acts), [], kind)
+            self.assertIn("company share", " ".join(cands[0]["held_back"]))
+        acts, _ = A.today(ctx(quotes=self.q(kind="adr")))
+        self.assertEqual(self.buys(acts), ["NEW"])
+        for text in (acts[0]["line"], A.final_answer(acts)["lines"][0]):
+            self.assertTrue("foreign company" in text and "EUR" in text, text)
+        self.assertNotIn("foreign company", A.today(ctx(quotes=self.q()))[0][0]["line"])
+
+    def test_the_kind_is_read_from_the_source(self):
+        import prices
+        for sub, kind in (("Common Stock", "stock"), ("Common Stock: Real Estate Investment Trust (R", "stock"), ("Class", "stock"), ("Depositary Receipt", "adr"),
+                          ("Exchange Traded Fund", "fund"), ("Closed-End Fund", "fund"), ("Exchange Traded Note", "fund"), ("Warrant", None), ("Preferred Stock", None), ("", None), (None, None)):
+            got = prices.read_cnbc({"FormattedQuoteResult": {"FormattedQuote": [{"symbol": "X", "type": "STOCK", "subType": sub, "last": "5", "currencyCode": "USD",
+                                                                                  "last_time": "2026-12-01T14:09:04.772-0500"}]}})["X"]
+            self.assertEqual(got["kind"], kind, sub)
+
+        def nq(t):
+            return prices.read_nasdaq({"data": {"marketStatus": "Open", "stockType": t, "primaryData": {"lastSalePrice": "$5.00", "lastTradeTimestamp": "Dec 1, 2026 2:09 PM ET"}}})["kind"]
+        self.assertEqual([nq("Common Stock"), nq("American Depositary Shares"), nq("ETF"), nq(None)], ["stock", "adr", "fund", None])
+
+    def test_each_ticket_shows_the_price_that_was_checked_and_when(self):
+        acts, _ = A.today(ctx(quotes=self.q(99.5)))
+        for text in (acts[0]["line"], A.final_answer(acts)["lines"][0]):
+            self.assertIn("$99.50 (1 Dec, 19:00 UTC)", text)
+        self.assertIn("could not be checked", A.today(ctx(quotes=self.q(None)))[0][0]["line"])
+
+    def test_no_text_still_sends_money_to_a_fund(self):
+        for f in ("actions.py", "answer.py"):
+            with open(os.path.join(HERE, "..", "ops", "engine", f), encoding="utf-8") as h:
+                self.assertNotRegex(h.read(), r"(?i)core first|core fund|goes to the S&P 500 fund")
+
+    def test_a_timed_plan_for_a_fund_is_not_due(self):
+        import decide as D
+        plans = D.timed_plans([{"kind": "plan", "id": "p%s" % t, "ticker": t, "usd": 50, "every": "month", "times": 3, "start": "2026-11-01", "at": "2026-11-01T00:00:00Z"} for t in ("SPY", "NEW")],
+                              {"entries": []}, "2026-12-01T20:00:00Z", None)
+        self.assertEqual([p.get("ticker") for p in plans], ["NEW"])
+
     def test_a_price_that_left_the_ticket_behind_is_no_ticket(self):
         for px, ok in ((100.9, True), (101.1, False), (93.0, True), (92.0, False), (91.0, False)):      # limit $100, maximum-loss level $92
             self.assertEqual(self.buys(A.today(ctx(quotes=self.q(px)))[0]), ["NEW"] if ok else [], px)
@@ -1314,10 +1355,10 @@ class StocksOnlyInDollars(unittest.TestCase):
 
     def test_the_currency_is_remembered_but_an_old_price_is_not(self):
         import decide as D
-        old = {"NEW": {"px": 90.0, "at": "2026-11-30T19:00:00Z", "ccy": "USD"}, "EUR1": {"px": 1.0, "ccy": "EUR"}}
+        old = {"NEW": {"px": 90.0, "at": "2026-11-30T19:00:00Z", "ccy": "USD", "kind": "adr"}, "EUR1": {"px": 1.0, "ccy": "EUR"}}
         got = D.card_quotes(["NEW", "TWO", "EUR1"], old, lambda ts, missing_only=False: ({"TWO": {"px": 5.0, "at": "2026-12-01T19:00:00Z", "ccy": "EUR"}}, {}),
                             datetime.datetime(2026, 12, 1, 19, 5, tzinfo=datetime.timezone.utc))
-        self.assertEqual((got["NEW"]["ccy"], got["NEW"]["px"], got["TWO"]["ccy"], got["EUR1"]["ccy"]), ("USD", None, "EUR", "EUR"))
+        self.assertEqual((got["NEW"]["ccy"], got["NEW"]["kind"], got["NEW"]["px"], got["TWO"]["ccy"], got["EUR1"]["ccy"]), ("USD", "adr", None, "EUR", "EUR"))
 
     def test_the_check_catches_a_fund_or_an_unconfirmed_currency(self):
         d = tempfile.mkdtemp()
@@ -1332,7 +1373,8 @@ class StocksOnlyInDollars(unittest.TestCase):
                 return " ".join(C.check_conviction(d))
             self.assertIn("a fund", bad({"type": "BUY", "ticker": "SPY"}, {"SPY": {"ccy": "USD"}}))
             self.assertIn("US dollars", bad({"type": "SWAP", "ticker": "NEW", "sell": {"ticker": "OLD"}, "buy": {"ticker": "NEW"}}, {"NEW": {"ccy": "EUR"}}))
-            self.assertEqual(bad({"type": "BUY", "ticker": "NEW"}, {"NEW": {"ccy": "USD"}}), "")
+            self.assertEqual(bad({"type": "BUY", "ticker": "NEW"}, {"NEW": {"ccy": "USD", "kind": "stock"}}), "")
+            self.assertIn("company share", bad({"type": "BUY", "ticker": "SMH"}, {"SMH": {"ccy": "USD", "kind": "fund"}}))
             self.assertEqual(bad({"type": "SELL", "ticker": "SPY"}, {}), "")
         finally:
             C.ROOT = "."

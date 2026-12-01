@@ -69,8 +69,8 @@ def stocks_only(wanted):
 
 
 def card_quotes(tickers, old, sources=None, now=None):
-    """The newest price and the currency of every share on an idea card, so a ticket is in confirmed US dollars and fits
-    today's price. A known currency is kept when no quote can be read; an old price never is."""
+    """The newest price, the currency and the kind of every share on an idea card, so a ticket is a confirmed company share
+    in US dollars and fits today's price. A known currency and kind are kept when no quote can be read; an old price never is."""
     import prices as PX
     now = now or datetime.datetime.now(datetime.timezone.utc)
     tickers = sorted(set(t for t in tickers if t))
@@ -84,9 +84,9 @@ def card_quotes(tickers, old, sources=None, now=None):
         was = (old or {}).get(t) if isinstance((old or {}).get(t), dict) else {}
         if isinstance(q, dict) and q.get("ccy"):
             u = PX.usable(q, now)
-            out[t] = {"ccy": q["ccy"], "px": u["px"] if u else None, "at": PX.iso(u["at"]) if u else None}
+            out[t] = {"ccy": q["ccy"], "kind": q.get("kind") or was.get("kind"), "px": u["px"] if u else None, "at": PX.iso(u["at"]) if u else None}
         elif was.get("ccy"):
-            out[t] = {"ccy": was["ccy"], "px": None, "at": None}
+            out[t] = {"ccy": was["ccy"], "kind": was.get("kind"), "px": None, "at": None}
     return out
 
 
@@ -620,6 +620,8 @@ def timed_plans(answers, ledger, now, tranche):
         if a.get("kind") != "plan":
             continue
         t = txt(a.get("ticker"), 12).upper()
+        if len(stocks_only([{"ticker": t}])) == 0:
+            continue
         try:
             amt, times, start = float(a.get("usd")), int(a.get("times") or 1), day(a.get("start") or a["at"])
         except Exception:

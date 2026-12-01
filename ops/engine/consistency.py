@@ -77,6 +77,8 @@ def check_conviction(root=None):
             v.append("the action list buys %s, which is a fund" % t)
         elif not isinstance(q, dict) or q.get("ccy") != "USD":
             v.append("the action list buys %s, but its price in US dollars is not confirmed" % t)
+        elif q.get("kind") not in ("stock", "adr"):
+            v.append("the action list buys %s, but it is not confirmed as a company share" % t)
     # an idea Ben backs (1 Dec 2026) is never sold for another idea or for the target split; the safety rules may still sell it
     trusted = TR.active(rj("state/decisions.json", {}) or {}, datetime.datetime.now(datetime.timezone.utc).date())
     for a in (acts.get("actions") or []) + (acts.get("swap_options") or []):

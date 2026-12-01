@@ -176,6 +176,8 @@ def dollar_check(q, limit, stop):
     by a quote; and when its newest price has left the ticket behind, the ticket's numbers no longer fit."""
     if not isinstance(q, dict) or q.get("ccy") != "USD":
         return "its price in US dollars is not confirmed"
+    if q.get("kind") not in ("stock", "adr"):
+        return "it is not confirmed as a company share"
     px = q.get("px")
     if isinstance(px, (int, float)) and px > 0:
         if px > limit * 1.01:
@@ -186,6 +188,18 @@ def dollar_check(q, limit, stop):
 
 
 USD_NOTE = "Priced in US dollars: order it only if Revolut shows USD."
+ADR_NOTE = " It is a foreign company's US listing, and Revolut may offer its EUR version instead: if you see EUR, do not buy."
+
+
+def quote_note(q):
+    """What every ticket says about its price: the currency, the EUR warning, and the newest price with its time."""
+    q = q if isinstance(q, dict) else {}
+    out = USD_NOTE + (ADR_NOTE if q.get("kind") == "adr" else "")
+    try:
+        at = datetime.datetime.strptime(str(q.get("at")), "%Y-%m-%dT%H:%M:%SZ")
+        return out + " Newest price checked: $%.2f (%d %s, %s UTC)." % (float(q["px"]), at.day, at.strftime("%b"), at.strftime("%H:%M"))
+    except (TypeError, ValueError, KeyError):
+        return out + " Its newest price could not be checked: compare it with Revolut first."
 
 
 def candidates(ctx):
@@ -261,7 +275,7 @@ def candidates(ctx):
             vs_index = "expected %+.1f%% by %s if it follows its order plan (%d%% take-profit first, %d%% stop first), against %+.1f%% for the index fund over the same time" % (
                 100 * edge, fc.get("due"), round(100 * fc["tp_first"]), round(100 * (fc.get("stop_first") or 0)), 100 * index_edge)
         fund = c.get("funding") or {}
-        out.append({"t": t, "key": c.get("key"), "name": c.get("name"), "card": c.get("id"), "approved": (str(c.get("answered_at") or "today")[:10] if c.get("status") == "approved" else None), "limit": round(limit, 2), "stop": stop, "take_profit": tp, "up": up, "dn": dn, "edge": edge,
+        out.append({"t": t, "quote": dq, "key": c.get("key"), "name": c.get("name"), "card": c.get("id"), "approved": (str(c.get("answered_at") or "today")[:10] if c.get("status") == "approved" else None), "limit": round(limit, 2), "stop": stop, "take_profit": tp, "up": up, "dn": dn, "edge": edge,
                      "index_edge": index_edge, "years": round(years, 3), "vs_index": vs_index,
                      "sector": (ctx.get("sector") or {}).get(t), "new_sector": bool((ctx.get("sector") or {}).get(t)) and (ctx.get("sector") or {}).get(t) not in (ctx.get("held_sectors") or []),
                      "bad_change": pf.get("change"),
@@ -359,7 +373,8 @@ def buy_line(x, usd, ctx, pays):
     if not float(sh).is_integer():
         a["flags"].append("fraction of a share")
         a["line"] += " " + FRACTION
-    a["line"] += " " + USD_NOTE
+    a["quote_note"] = quote_note(x.get("quote"))
+    a["line"] += " " + a["quote_note"]
     a["head"] = "Buy %s %s at up to $%.2f ($%s)" % (fmt_sh(sh), x["t"], x["limit"], money(cost))
     return a
 
@@ -476,7 +491,7 @@ def swap_for(x, s, ctx, why):
         "+" if net >= 0 else "-", money(abs(net)), a["fees"])
     if not float(b["shares"]).is_integer():
         a["line"] += " " + FRACTION       # board cycle 1 (Rita): the swap line had dropped this note
-    a["line"] += " " + USD_NOTE
+    a["line"] += " " + a["quote_note"]
     a["head"] = "Sell %s %s, buy %s %s with the money" % (fmt_sh(sn["shares"]), s, fmt_sh(b["shares"]), x["t"])
     return a
 
@@ -936,7 +951,7 @@ def short_line(a):
         if a.get("stop") and a.get("take_profit"):
             ex = (alert_levels(a).strip() + " " if a.get("alerts_only") else "Exit first: stop $%.2f, take-profit $%.2f; " % (a["stop"], a["take_profit"])) + "size $%.2f%s; valid until %s." % (
                 a["usd"], (" (%s HUF)" % "{:,}".format(int(a["huf"]))) if a.get("huf") else "", a.get("valid_until") or "the card's end")
-        tail = " " + USD_NOTE
+        tail = " " + (a.get("quote_note") or USD_NOTE)
         if "fraction of a share" in (a.get("flags") or []):
             tail += " Fraction of a share: place it as a market order while the US market is open."
         if a.get("expected_usd") is not None and a.get("index_usd") is not None:
@@ -1250,7 +1265,7 @@ def run(now=None, dec=None, spy_price=None):
     out = {"final": fin, "as_of": now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "books_as_of": ctx["books_as_of"], "desk_as_of": ctx["desk_as_of"],
            "actions": acts, "swap_options": swap_options(cands, acts, ctx), "sell_answers": sells, "stale": ctx["stale"],
            "proof": {"signals": PR.table(ctx.get("back"), ctx["track"]), "paper_min": PR.PAPER_MIN, "mark": "three months",
-                     "rule": "Every signal is tested on paper: it counts as proven once %d of its paper ideas have reached the three-month mark and, on average, beat the S&P 500 fund after fees. Until then its ideas can still be actions, labelled UNPROVEN SIGNAL with these numbers (Ben, 15 Nov 2026). Core first: money no proven idea uses goes to the S&P 500 fund; stock ideas are capped at %.0f%% of the portfolio; UBER is a declared conviction bet with its own target and review date." % (PR.PAPER_MIN, 100 * (ctx.get("split") or {}).get("side_cap", PR.SIDE_CAP))},
+                     "rule": "Every signal is tested on paper: it counts as proven once %d of its paper ideas have reached the three-month mark and, on average, beat the S&P 500 fund after fees. Until then its ideas can still be actions, labelled UNPROVEN SIGNAL with these numbers (Ben, 15 Nov 2026). Unused money stays as cash (stocks only). UBER is a declared conviction bet with its own target and review date." % PR.PAPER_MIN},
            "self_check": {"rule": "every line that calls a share yours, sells it or holds it is read back against your books; a line that fails is not shown",
                           "removed": ctx.get("self_check") or []},
            "monthly_answer": month_plan(ctx), "month": ctx.get("month"),
