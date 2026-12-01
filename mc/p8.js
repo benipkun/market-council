@@ -66,7 +66,10 @@ if(p)h+=p.none?M.blk("YOUR PORTFOLIO",'<span class="stg stale">NO FORECAST</span
 M.blk("YOUR PORTFOLIO",'<span class="stg live">'+pc(p.covers)+' COVERED</span>','<div class="src">'+esc(p.note||"")+' Assumed yearly return '+pc(p.assume.mu)+', past volatility '+pc(p.assume.vol)+'.</div>'+
 ["1m","3m","1y"].map(function(k){return horizon(k,p.h&&p.h[k],false);}).join(""),"Ranges are changes in value from today.");
 var T=f.targets||{},ks=Object.keys(T).sort(function(a,b){return (T[b].held?1:0)-(T[a].held?1:0)||(a<b?-1:1);});
-h+=ks.map(function(t){return target(t,T[t]);}).join("");
+/* board cycle 13 (I12): 34 shares in full made this screen about 60 phone screens long; holdings stay open, ideas fold into one list */
+var held=ks.filter(function(t){return T[t].held;}),ideas=ks.filter(function(t){return !T[t].held;});
+h+=held.map(function(t){return target(t,T[t]);}).join("");
+if(ideas.length)h+='<details class="p3d" style="margin:10px 0"><summary>Ideas and watched shares ('+ideas.length+'): '+esc(ideas.join(", "))+'</summary>'+ideas.map(function(t){return target(t,T[t]);}).join("")+'</details>';
 h+=logBlock(f.log);return h;}
 function render(){var el=$("v-forecasts");if(!el)return;var h=html();if(el.__h!==h){var open={};Array.prototype.forEach.call(el.querySelectorAll("details"),function(d,i){if(d.open)open[i]=1;});var had=el.__h!=null;el.innerHTML=h;el.__h=h;
 if(had)Array.prototype.forEach.call(el.querySelectorAll("details"),function(d,i){d.open=!!open[i];});}}

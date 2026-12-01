@@ -24,7 +24,9 @@ NL = chr(10)
 JOBS = [
     {"id": "engine", "file": "engine.yml", "name": "Calculation engine", "times": ("06:40", "13:40", "21:40"), "grace_h": 5},
     {"id": "screen", "file": "screen.yml", "name": "Wide screen", "times": ("05:20",), "grace_h": 9},
-    {"id": "history", "file": "history.yml", "name": "Back-checks", "times": ("23:10",), "grace_h": 6},
+    # covers_from: a good run that started at or after this time on the slot's day already did the slot's work (board
+    # cycle 13: a push run at 22:10, after the US close, was followed by a 'did not run when due 23:10' alarm)
+    {"id": "history", "file": "history.yml", "name": "Back-checks", "times": ("23:10",), "grace_h": 6, "covers_from": "21:00"},
     {"id": "listen", "file": "listen.yml", "name": "Phone message pickup", "every_h": 8},
 ]
 # limit_h counts weekday hours only, so a weekend never makes anything stale; "hours" limits when the check applies
@@ -94,7 +96,11 @@ def judge_job(job, runs, now):
         due = last_due(job["times"], job["grace_h"], now)
         out["due"] = iso(due)
         out["schedule"] = "weekdays at %s UTC" % ", ".join(job["times"])
-        if due and (not ok_at or ok_at < due - datetime.timedelta(minutes=5)):
+        start = due - datetime.timedelta(minutes=5) if due else None
+        if due and job.get("covers_from"):
+            cf = datetime.datetime.combine(due.date(), datetime.time(int(job["covers_from"][:2]), int(job["covers_from"][3:])), tzinfo=UTC)
+            start = min(start, cf)
+        if due and (not ok_at or ok_at < start):
             out["late"] = True
             out["note"] = "did not run when due (%s); last good run %s" % (nice(due), nice(ok_at))
     else:
@@ -181,7 +187,7 @@ def assess(runs_by, dates, logs, price, old, now, research=None):
     out = {"as_of": iso(now), "ok": not problems, "problems": problems, "jobs": jobs, "data": data,
            "price_check": {k: (price or {}).get(k) for k in ("as_of", "checked", "agree", "held", "one_source", "tolerance", "second_source")} if price else None,
            "alerts": {k: v for k, v in alerts.items() if k in live},
-           "method": "A job is late when no good run started at or after its last due time, once the grace period is over. Results are stale when they are "
+           "method": "A job is late when no good run started at or after its last due time (for the back-checks, at or after 21:00 UTC that day, after the US close), once the grace period is over. Results are stale when they are "
                      "older than their limit in weekday hours. Each problem is sent to the phone once, then once a day until it clears."}
     return out, send, over
 
