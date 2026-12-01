@@ -152,11 +152,25 @@ if(s&&s.limits)h+='<div class="lbl" style="margin-top:12px">Wide screen: added t
 list(s.limits)+'<div class="src">'+esc(s.method||"")+" "+esc(s.sources||"")+" "+M.upd(s.as_of)+".</div>";
 return M.blk("WHERE IDEAS STOPPED",M.tag(d.as_of,14),'<details class="p3d"><summary>Open the count for every source</summary>'+h+'</details>',"Counted from the repository's own records: at which gate each source drops its ideas.");}
 
+/* ---------- ideas you back (1 Dec 2026): never sold for another idea until a date; every safety rule still applies ---------- */
+function trustBlock(t){var d=D();if(!d||!d.holds||!d.holds[t]||(d.keeps&&d.keeps[t]))return "";
+var today=new Date().toISOString().slice(0,10),mine=(d.trust_log||[]).filter(function(r){return r.ticker===t;}),k=mine.filter(function(r){return r.status==="active"&&today<r.until;})[0];
+var rule="Until that date the app does not sell "+esc(t)+" to pay for another idea or to reach your target split. Your maximum-loss rule, its take-profit, the forecasts and all sizes stay the same.";
+function score(r){return r.move==null?"not scored yet (a price is missing)":sg(r.move,1)+" against "+sg(r.fund_move,1)+" for the S&P 500 fund, "+esc(M.sd(r.scored_from))+" to "+esc(M.sd(r.scored_to));}
+var body=k?'<div class="q me"><b>You back '+esc(t)+' until '+esc(dl(k.until))+'.</b>'+(k.note?" Your idea: "+esc(k.note)+".":"")+'</div>'+M.kv("Since you backed it",score(k))+'<div class="src">'+rule+'</div>'+
+'<div class="gap"><button class="btn sm" data-p3="tstop" data-id="'+esc(k.id)+'">Stop backing it</button></div>':
+'<details class="p3d"><summary>Back my idea on '+esc(t)+'</summary><label class="fld"><span>Your idea, in a few words</span><input id="tr-note" type="text" maxlength="160" placeholder="e.g. it will recover"></label>'+
+'<label class="fld"><span>Until (at most a year)</span><input id="tr-by" type="date" value="'+new Date(Date.now()+90*86400000).toISOString().slice(0,10)+'"></label>'+
+'<div class="gap"><button class="btn" style="width:100%" data-p3="trust" data-t="'+esc(t)+'">Back it until this date</button></div><div class="src">'+rule+'</div></details>';
+body+=mine.filter(function(r){return r!==k;}).slice(-3).map(function(r){return M.kv("Ended "+esc(M.sd(r.ended||r.until))+(r.why?" ("+esc(r.why)+")":""),score(r));}).join("");
+return M.blk("IDEAS YOU BACK",M.tag(d.as_of,14),body+'<div id="tr-stat"></div>',"All your backed ideas, kept apart from the system's record: "+esc((d.trust_summary||{}).text||"none yet.")+" Price moves are counted from the first desk run after you back an idea; fees and dividends are not included. "+M.upd(d.as_of)+".");}
+
 /* ---------- position panel: decision card and hold plan (items 13, 16) ---------- */
 M.slots["pp-dec"]=function(t){var d=D();if(!d)return "";var cs=(d.cards||[]).filter(function(c){return (c.status==="open"||c.status==="approved")&&(c.ticker===t||(c.orders||[]).some(function(o){return o.ticker===t;})||(c.legs||[]).some(function(o){return o.ticker===t;}));});
 if(cs.length)return cs.map(cardBlock).join("")+'<div id="p3-stat2"></div>';var r=(d.screen||[]).filter(function(x){return x.t===t;})[0];
 return M.blk("OPEN DECISION CARD",'<span class="stg lvl">NONE OPEN</span>','<div class="nbx">'+(r?"No card for "+esc(t)+": "+esc(r.why)+".":"No rule has raised a card for "+esc(t)+".")+'</div>',"Cards are raised by written rules: a buy needs the price at least 20% under our own fair value and free cash; a sell is raised at your maximum loss; trims come from the rebalance plan. "+M.upd(d.as_of)+".");};
-M.slots["pp-hold"]=function(t){var d=D();if(!d)return "";var h=d.holds&&d.holds[t];
+M.slots["pp-hold"]=function(t){return trustBlock(t)+holdBlock(t);};
+function holdBlock(t){var d=D();if(!d)return "";var h=d.holds&&d.holds[t];
 if(!h)return M.blk("HOLD PLAN",'<span class="stg lvl">NOT HELD</span>','<div class="nbx">You do not hold '+esc(t)+', so there is no hold plan for it.</div>');
 if(!h.range)return M.blk("HOLD PLAN",'<span class="stg stale">NO DATA</span>','<div class="nbx">'+esc(h.why||h.status)+'</div>');
 var lv=h.levels.slice().sort(function(a,b){return b.price-a.price;}),s=h.since_buy,k=h.keep,ny=new Date(Date.now()+365*86400000).toISOString().slice(0,10);
@@ -284,6 +298,9 @@ post(body,v+" to "+id,box).then(function(ok){if(!ok){b.disabled=false;return;}se
 else if(a==="log"){M.closePos();MC.prefill({t:b.dataset.t,act:b.dataset.side,amt:b.dataset.usd});}
 else if(a==="pstop"){b.disabled=true;post({kind:"plan_stop",id:id},"stop plan "+id,"tp-stat");}
 else if(a==="kstop"){b.disabled=true;post({kind:"keep_stop",id:id},"stop keeping "+id,"kp-stat");}
+else if(a==="tstop"){b.disabled=true;post({kind:"trust_stop",id:id},"stop backing "+id,"tr-stat").then(function(ok){if(!ok)b.disabled=false;});}
+else if(a==="trust"){var tt=b.dataset.t,tb=$("tr-by").value,now=Date.now(),ms=Date.parse(tb);if(!/^\d{4}-\d\d-\d\d$/.test(tb)||!(ms>now)||ms>now+365*86400000){MC.toast("Pick an end date within the next year.",true);return;}b.disabled=true;
+post({kind:"trust",id:"trust-"+tt.toLowerCase()+"-"+stamp().toLowerCase(),ticker:tt,by:tb,note:$("tr-note").value.trim().slice(0,160)},"back "+tt,"tr-stat").then(function(ok){if(!ok)b.disabled=false;});}
 else if(a==="keep"){var kt=b.dataset.t,tv=num($("kp-target").value),kb=$("kp-by").value;if(tv!=null&&!(tv>0)){MC.toast("The target must be a price above zero, or leave it empty.",true);return;}
 if(kb&&!/^\d{4}-\d\d-\d\d$/.test(kb)){MC.toast("Pick a review date.",true);return;}b.disabled=true;
 post({kind:"keep",id:"keep-"+kt.toLowerCase()+"-"+stamp().toLowerCase(),ticker:kt,target:tv,by:kb||null},"keep "+kt,"kp-stat").then(function(ok){if(!ok)b.disabled=false;});}

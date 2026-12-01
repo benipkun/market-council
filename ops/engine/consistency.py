@@ -14,6 +14,8 @@ import os
 import re
 import sys
 
+import trust as TR
+
 ROOT = os.environ.get("MC_ROOT", ".")
 LABELS = ("WATCHING", "PAPER ONLY", "PAPER IDEA", "REJECTED TODAY", "not a buy now", "not an action", "Not a buy now", "Not an action today", "No orders", "Past cases")
 ACTION = re.compile(r"\b(BUY|SELL|SWAP|Buy|Sell)\b(?:\s+[\d.,$]+(?:\s+of)?)?\s+([A-Z]{1,5})\b")
@@ -62,6 +64,12 @@ def check_conviction(root=None):
         if a.get("type") in ("SELL", "SWAP") and (a.get("ticker") in keeps or (a.get("sell") or {}).get("ticker") in keeps):
             v.append("the action list sells %s, a conviction holding" % (a.get("ticker") or (a.get("sell") or {}).get("ticker")))
         conviction_scan(a.get("line"), keeps, "the action list", v)
+    # an idea Ben backs (1 Dec 2026) is never sold for another idea or for the target split; the safety rules may still sell it
+    trusted = TR.active(rj("state/decisions.json", {}) or {}, datetime.datetime.now(datetime.timezone.utc).date())
+    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []):
+        s = (a.get("sell") or {}).get("ticker") if a.get("type") == "SWAP" else a.get("ticker") if a.get("type") == "SELL" and a.get("alloc") else None
+        if s in trusted:
+            v.append("%s is sold for another idea or the target split, but it is an idea you back until %s" % (s, trusted[s]["until"]))
     conviction_scan((acts.get("final") or {}).get("text"), keeps, "the answer", v)
     for c in (rj("state/decisions.json", {}) or {}).get("cards") or []:
         if c.get("status") == "open" and not c.get("greyed"):

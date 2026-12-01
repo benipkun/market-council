@@ -34,6 +34,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import proof as PR  # noqa: E402
+import trust as TR
 
 # Nasdaq's sector labels follow old industry codes: tobacco makers come out as Health Care ("Medicinal Chemicals and
 # Botanical Products") and the big grocers and discounters as Consumer Discretionary. Diversification uses the usual
@@ -390,7 +391,7 @@ def swap_choices(x, ctx, used=()):
         return []
     out = []
     for s in sorted(ctx["hold"]):
-        if s == x["t"] or s in ctx["keeps"] or s in (ctx.get("recent_buys") or ()) or s in used:
+        if s == x["t"] or s in ctx["keeps"] or s in (ctx.get("trusted") or ()) or s in (ctx.get("recent_buys") or ()) or s in used:
             continue
         ms = mid_1y(s, ctx)
         sn = sell_numbers(s, ctx)
@@ -424,7 +425,7 @@ def swap_better(x, o, ctx):
 
 
 def swap_for(x, s, ctx, why):
-    if s not in ctx["hold"] or s in ctx["keeps"]:
+    if s not in ctx["hold"] or s in ctx["keeps"] or s in (ctx.get("trusted") or ()):      # trusted: an idea Ben backs (1 Dec 2026)
         return None
     sn = sell_numbers(s, ctx)
     budget = min(sn["proceeds"], x["cap"])
@@ -552,6 +553,7 @@ def build_ctx(dec=None):
                      text="STOCKS are %.0f%% of the invested money against your %d%% target (band +-%d)." % (ac["pct"]["stocks"], tg["stocks"], int(tg.get("band") or 5)))
     return {"dec": dec, "cards": dec.get("cards") or [], "fct": (rj("state/forecasts.json", {}) or {}).get("targets") or {}, "track": rj("state/track.json", {}) or {},
             "hold": holding_map(snap), "nav": nav, "cash": cash, "limits": lim, "keeps": dec.get("keeps") or {}, "holds": dec.get("holds") or {},
+            "trusted": TR.active(dec, datetime.datetime.now(datetime.timezone.utc).date()),
             "pf": dec.get("portfolio_first") or {}, "fx": fx, "stale": stale, "free_cash": max(0.0, cash - float(lim.get("min_cash") or 0.03) * nav),
             "monthly_huf": huf, "monthly_usd": (huf / fx) if huf and fx else None, "spy": dec.get("spy_price"),
             "today": datetime.datetime.now(datetime.timezone.utc).date(),
@@ -629,7 +631,7 @@ def alloc_tickets(ctx, cash):
     steps = ((ctx.get("alloc") or {}).get("plan") or {}).get("steps") or []
     for s in steps:
         t = s.get("ticker")
-        if s.get("type") != "SELL" or not t or t in ctx["keeps"] or t not in ctx["hold"]:
+        if s.get("type") != "SELL" or not t or t in ctx["keeps"] or t in (ctx.get("trusted") or ()) or t not in ctx["hold"]:
             continue
         h = ctx["hold"][t]
         if not h.get("price"):
@@ -1025,8 +1027,8 @@ def as_open(cards):
     return [dict(c, status=c.get("status") or "open") for c in cards]
 
 
-def verdicts(cards, keeps=None, limits=None, fee_pct=None, fee_min=None):
-    return verdicts_from(build_ctx({"cards": as_open(cards), "keeps": keeps or {}, "profile": {"limits": limits or {}},
+def verdicts(cards, keeps=None, limits=None, fee_pct=None, fee_min=None, trust_log=None):
+    return verdicts_from(build_ctx({"cards": as_open(cards), "keeps": keeps or {}, "trust_log": trust_log or [], "profile": {"limits": limits or {}},
                                     "desk": {"fee": {"pct": fee_pct, "min_usd": fee_min}}}))
 
 
@@ -1124,7 +1126,10 @@ def should_sell(t, ctx):
         a["portfolio"] = {"largest": largest_after(ctx["hold"], ctx["nav"], drop_t=t)}
         return number([a])
     beat = sfc.get("beat_index")
-    why = "no idea is expected to do clearly better than it after the costs of switching%s, and it is above your maximum-loss line%s. Selling would cost $%.2f in fees%s." % (
+    tr = (ctx.get("trusted") or {}).get(t)
+    # an idea Ben backs (1 Dec 2026) is not sold for another idea; the forecast below is still shown as it is
+    why = ("you back this idea until %s, so it is not sold to pay for another idea. Your maximum-loss line%s and its take-profit still apply." % (
+        tr["until"], (" ($%s)" % money(floor)) if floor else "")) if tr else "no idea is expected to do clearly better than it after the costs of switching%s, and it is above your maximum-loss line%s. Selling would cost $%.2f in fees%s." % (
         (" (and you bought it in the last %d days)" % BOUGHT_DAYS) if t in (ctx.get("recent_buys") or ()) else "", (" ($%s)" % money(floor)) if floor else "", sn["fees"], (" and about $%.2f tax" % sn["tax"]) if sn["tax"] else "")
     if beat is not None:
         why += " The Forecaster gives it %d%% to beat the index fund over %s." % (round(100 * beat), sfc.get("beat_over"))

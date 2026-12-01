@@ -21,6 +21,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import trust as TR
 
 ROOT = os.environ.get("MC_ROOT", ".")
 API = "https://api.anthropic.com/v1/messages"
@@ -134,6 +135,8 @@ def gather(q, conv=None, fresh=True):
               "price": r(p.get("last_price"), 2), "value": r(p.get("market_value"), 2), "weight": r(float(p.get("market_value") or 0) / nav, 4) if nav else None,
               "gain": r(float(p.get("market_value") or 0) / float(p.get("cost_basis") or 1) - 1, 4) if p.get("cost_basis") else None} for p in snap.get("positions") or []]},
          "standing_decisions": dec.get("keeps") or {},
+         "ideas_ben_backs": {"active": TR.active(dec, datetime.date.today()), "record": (dec.get("trust_summary") or {}).get("text"),
+                             "meaning": "Not sold to pay for another idea or the target split until the date. The maximum-loss rule, take-profit, forecasts and sizes are unchanged; give the evidence for and against as usual."},
          "idea_cards": [{"ticker": c["ticker"], "title": c.get("title"), "buy_now": (c.get("verdict") or {}).get("buy"), "why_not": c.get("grey_reason"),
                          "limit": c.get("entry"), "stop": c.get("stop"), "take_profit": c.get("take_profit"), "forecast": c.get("forecast_line")} for c in open_cards],
          "order_plans": [dict((k, p.get(k)) for k in ("ticker", "label", "stop", "take_profit", "loss_at_stop", "reward_risk", "until", "kept")) for p in plans.get("holdings") or []],
