@@ -12,6 +12,7 @@ Writes state/reasons.json.
 import datetime
 import glob
 import json
+import math
 import os
 import re
 
@@ -45,9 +46,15 @@ def obj(x):
 
 def num(x):
     try:
-        return float(x)
-    except (TypeError, ValueError):
+        x = float(x)
+        return x if math.isfinite(x) else 0.0
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+
+
+def named(xs, key="ticker"):
+    """Only the records whose ticker is text: anything else cannot be a share."""
+    return [r for r in rows(xs) if isinstance(r.get(key), str) and r[key]]
 
 
 def memo_day(source):
@@ -59,14 +66,14 @@ def build(src, today):
     # every record is checked for its type: one bad record is left out, and the rest of the list is still built
     dec, files = obj(src.get("decisions")), dict((t, obj(x)) for t, x in obj(src.get("files")).items())
     memos = dict((t, obj(x)) for t, x in obj(src.get("memos")).items())
-    keeps = set(obj(dec.get("keeps")))
+    keeps = set(k for k in obj(dec.get("keeps")) if k.strip())
     # a conviction holding is recognised by its ticker and by the first word of its company name (one- and two-letter
     # tickers only in capitals, so "A" never matches the word "a")
     words = [k for k in keeps if len(k) > 2] + [w for k in keeps for w in re.findall(r"\w+", str(files.get(k, {}).get("name") or ""))[:1] if len(w) > 3]
     parts = (["(?i:%s)" % "|".join(re.escape(w) for w in sorted(words))] if words else []) + [re.escape(k) for k in sorted(keeps) if len(k) <= 2]
     names = re.compile(r"\b(?:%s)\b" % "|".join(parts)) if parts else None
     items = {}
-    pos = dict((p.get("ticker"), p) for p in rows(obj(src.get("snapshot")).get("positions")))
+    pos = dict((p.get("ticker"), p) for p in named(obj(src.get("snapshot")).get("positions")))
 
     def clean(text):
         text = text.strip() if isinstance(text, str) else ""
@@ -96,17 +103,17 @@ def build(src, today):
             x["missing"].append(text)
 
     # which ideas: his own first (backed ideas, theses, own picks), then everything else
-    for r in rows(dec.get("trust_log")):
+    for r in named(dec.get("trust_log")):
         x = item(r.get("ticker")) if r.get("status") == "active" and str(today) < str(r.get("until")) else None
         if x:
             x.update(mine=True, idea=clean(r.get("note")))
-    for th in rows(obj(src.get("theses")).get("theses")):
+    for th in named(obj(src.get("theses")).get("theses")):
         x = item(th.get("ticker"))
         if x:
             x.update(mine=True, idea=x["idea"] or clean(th.get("idea")))
             for f in rows(th.get("red_flags")):
                 put(th["ticker"], "against", "news", f.get("headline"), f.get("source") or "thesis log", day(f.get("date")))
-    for p in rows(obj(obj(src.get("results")).get("own")).get("positions")):
+    for p in named(obj(obj(src.get("results")).get("own")).get("positions")):
         x = item(p.get("ticker")) if not p.get("closed") else None
         if x:
             x["mine"] = True
@@ -114,8 +121,8 @@ def build(src, today):
         item(t)
 
     # the scorecard's checks; a card's own checks when the share is not on the scorecard
-    checks = dict((r.get("t"), rows(r.get("checks"))) for r in rows(obj(obj(src.get("strategy")).get("edge")).get("rows")))
-    cards = [c for c in rows(dec.get("cards")) if c.get("ticker") and c.get("status") in ("open", "approved") and c.get("kind") in ("idea", "buy")]
+    checks = dict((r.get("t"), rows(r.get("checks"))) for r in named(obj(obj(src.get("strategy")).get("edge")).get("rows"), "t"))
+    cards = [c for c in named(dec.get("cards")) if c.get("ticker") and c.get("status") in ("open", "approved") and c.get("kind") in ("idea", "buy")]
     for c in cards:
         if not checks.get(c["ticker"]) and str(c.get("key") or "").startswith("SCORE:"):
             checks[c["ticker"]] = rows(c.get("checks"))
@@ -139,7 +146,7 @@ def build(src, today):
             continue
         b, w = obj(a.get("bull")), obj(a.get("bear"))
         memo = obj(memos.get(t, {}).get("memo"))
-        if b.get("text") and b["text"] == memo.get("moat") and not memo.get("bull"):      # files.py repeats the moat note when there is no case for it
+        if b.get("text") and b.get("text") == memo.get("moat") and not memo.get("bull"):      # files.py repeats the moat note when there is no case for it
             lack(t, "The committee notes give no case for it")
         else:
             put(t, "for", "notes", b.get("text"), MEMO, memo_day(b.get("source")) or "date not given")

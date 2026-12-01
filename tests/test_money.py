@@ -869,7 +869,7 @@ class ForAndAgainst(unittest.TestCase):
         for q in ("Reasons for and against KEPT?", "Should I sell KEPT? Pros and cons", "For and against KEPT or MINE?"):
             t = AN.render(AN.reasons_answer(q, dict(f, for_and_against={"MINE": self.build()["MINE"]})))
             self.assertTrue(t.startswith("KEPT is your conviction holding") and "$99.00" in t and "2027-10-05" in t, t)
-            self.assertIsNone(re.search(r"AGAINST:|SWAP|sell|trim", t), t)
+            self.assertIsNone(re.search(r"AGAINST:|SWAP|\bsell|trim", t), t)
         self.assertIsNone(AN.reasons_answer("What is KEPT worth?", f))
 
     def test_the_forecast_is_not_cut_from_the_answer(self):
@@ -877,6 +877,46 @@ class ForAndAgainst(unittest.TestCase):
         xs = [{"text": "Passed: check %d" % n, "source": "s", "as_of": "d", "kind": "check"} for n in range(12)] + [{"text": "The model gives it 60%", "source": "s", "as_of": "d", "kind": "forecast"}]
         t = AN.render(AN.reasons_answer("pros and cons of MINE", {"for_and_against": {"MINE": {"note": "", "missing": [], "for": xs, "against": []}}}))
         self.assertTrue("The model gives it 60%" in t and "more on the FOR & AGAINST screen" in t)
+
+    def test_odd_tickers_and_numbers_never_stop_the_list(self):
+        ok = {"t": "MINE", "checks": [{"id": ["x"], "name": "Good margin", "pass": True, "reading": "34%"}]}
+        for bad in (["X"], {"a": 1}, 5, None, ""):
+            items = self.build(snapshot={"positions": [{"ticker": bad}]}, strategy={"edge": {"rows": [{"t": bad, "checks": []}, ok]}}, theses={"theses": [{"ticker": bad}]},
+                               decisions={"keeps": {"": {}}, "cards": [{"ticker": bad, "status": "open", "kind": "idea", "key": "SCORE:X", "why": ["x"]},
+                                                                      {"ticker": "CARD", "status": ["open"], "kind": {"a": 1}}], "trust_log": [{"ticker": bad, "status": "active", "until": "2027-03-01"}]},
+                               memos={"MINE": {"vote": {"decision": ["x"]}}})
+            self.assertEqual([r["text"] for r in items["MINE"]["for"]], ["Passed: Good margin. Reading: 34%"], bad)
+        for v in (float("nan"), float("inf"), "nan"):
+            f = {"targets": {"MINE": {"h": {"1y": {"f": {"beat": {"p": 0.7, "cases": v}}}}}}}
+            t = json.dumps(self.build(forecasts=f, smart={"alerts": [{"ticker": "MINE", "what": "P - Purchase", "value": v}]}))
+            self.assertIsNone(re.search(r"nan|inf\b|70%", t, re.I))
+
+    def test_the_action_line_is_only_ever_about_the_same_share(self):
+        import answer as AN
+        it = {"MINE": self.build()["MINE"]}
+
+        def first(line):
+            return AN.render(AN.reasons_answer("Should I sell OTHER? Pros and cons of MINE", {"for_and_against": it, "system_answer": {"lines": [line]}}))
+        for line in ("SELL OTHER 5 now.", "HOLD: do nothing today."):
+            t = first(line)
+            self.assertTrue(t.startswith("Here are both sides of MINE") and line not in t and "Ask what to do in its own question" in t, t)
+        for line in ("HOLD MINE: x.", "SWAP: sell 0.5 OTHER at $9.00 (proceeds $4.50 after fees, no tax), buy 0.2 MINE at limit $20.00 ($4.00).",
+                     "SWAP: sell 0.5 MINE at $9.00 (proceeds $4.50), buy 0.2 OTHER at limit $20.00.", "BUY 1,200.5 MINE at limit $2.00.", "SELL 0.5 MINE at limit $9.00: it fell."):
+            self.assertTrue(first(line).startswith(line), line)
+        self.assertNotIn("no action", first("SELL OTHER 5 now.").lower())       # it was not looked up, so it is never denied
+
+    def test_words_are_not_taken_for_tickers_when_one_is_typed_in_capitals(self):
+        import answer as AN
+        it = dict((t, {"ticker": t}) for t in ("MINE", "NOW", "ALL"))
+        self.assertEqual(list(AN.reasons_for("all pros and cons of MINE now", it)), ["MINE"])
+        self.assertEqual(list(AN.reasons_for("for/against mine?", it)), ["MINE"])
+        self.assertEqual(list(AN.reasons_for("For and against NOW?", it)), ["NOW"])
+
+    def test_a_bad_target_never_stops_the_conviction_answer(self):
+        import answer as AN
+        for k in ({"target": "high"}, {"target": None}, None, "text"):
+            t = AN.render(AN.reasons_answer("pros and cons of KEPT or MINE", {"standing_decisions": {"KEPT": k}, "for_and_against": {"MINE": self.build()["MINE"]}}))
+            self.assertTrue("Your target: not set" in t and "Ask about MINE in its own question" in t, t)
 
     def test_the_answer_keeps_the_warnings_and_dates(self):
         import answer as AN

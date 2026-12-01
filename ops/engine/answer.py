@@ -271,7 +271,7 @@ def short_reason(reason, limit=40):
     return r + "."
 
 
-REASONS = re.compile(r"\b(for (and|or) against|pros and cons|reasons? against)\b", re.I)
+REASONS = re.compile(r"\b(for (and|or) against|for ?/ ?against|pros and cons|reasons? against)\b", re.I)
 TO_DO = re.compile(r"\b(should i|buy|sell|swap|how much|trim)\b", re.I)
 
 
@@ -281,8 +281,10 @@ def reasons_for(q, items):
     if not REASONS.search(q or ""):
         return {}
     words = set(w.strip(".") for w in re.findall(r"[A-Za-z0-9.]+", q))
-    up = set(w.upper() for w in words if len(w) > 2) | set(w for w in words if w.isupper())
-    return dict((t, x) for t, x in (items or {}).items() if t in up)
+    caps = set(w for w in words if w.isupper())
+    got = dict((t, x) for t, x in (items or {}).items() if t in caps)
+    # small letters count only when no listed share is typed in capitals: "now" and "all" are words too
+    return got or dict((t, x) for t, x in (items or {}).items() if t in set(w.upper() for w in words if len(w) > 2))
 
 
 def reasons_answer(q, facts):
@@ -292,8 +294,10 @@ def reasons_answer(q, facts):
     if kept:
         # Ben's standing decision: a conviction holding is not argued about, so the answer is the decision itself
         t, k = sorted(kept.items())[0]
+        k = k if isinstance(k, dict) else {}
+        target = "$%.2f" % k["target"] if isinstance(k.get("target"), (int, float)) and k["target"] > 0 else "not set"
         return {"answer": "%s is your conviction holding, kept by your choice, so no list of reasons is made for it." % t,
-                "why": ["Your target: %s. Your review date: %s." % (("$%.2f" % float(k["target"])) if k.get("target") else "not set", k.get("by") or "not set")],
+                "why": ["Your target: %s. Your review date: %s." % (target, k.get("by") or "not set")] + ["Ask about %s in its own question to see its lists." % o for o in sorted(items)],
                 "would_change": "Only you change this decision.", "evidence": "Your standing decision in your records."}
     if len(items) != 1:
         return None
@@ -306,9 +310,13 @@ def reasons_answer(q, facts):
             w = r["text"].split()           # cut by length only: the warnings in brackets stay
             out.append("%s: %s [%s, %s]" % (name, " ".join(w[:60]) + ("..." if len(w) > 60 else ""), r["source"], r["as_of"]))
         return out + (["%s: more on the FOR & AGAINST screen." % name] if len(xs) > 8 else []) or ["%s: nothing in your records yet." % name]
-    do = next((str(l) for l in (facts.get("system_answer") or {}).get("lines") or [] if l), None) if TO_DO.search(q) else None
+    # the action line goes first only when it is about this share: never another share's action above these reasons
+    ask = bool(TO_DO.search(q))
+    line = next((str(l) for l in (facts.get("system_answer") or {}).get("lines") or [] if l), "") if ask else ""
+    do = line if re.match(r"(BUY|SELL|HOLD) ([\d.,]+ )?{0}\b|SWAP: sell [\d.,]+ {0}\b|SWAP: sell .*?, buy [\d.,]+ {0} at ".format(re.escape(t)), line) else None
     return {"answer": ("%s " % do if do else "") + "Here are both sides of %s from your records. They are not a score: one strong reason can outweigh several weak ones. You decide." % t,
-            "why": rows("FOR", x["for"]) + rows("AGAINST", x["against"]) + (["Some points are not known; the FOR & AGAINST screen lists them."] if x["missing"] else []),
+            "why": rows("FOR", x["for"]) + rows("AGAINST", x["against"]) + (["Some points are not known; the FOR & AGAINST screen lists them."] if x["missing"] else []) +
+            (["Ask what to do in its own question; this answer only lists the reasons."] if ask and not do else []),
             "would_change": "New results, news or a price move. Each reason shows its date; a price inside a note can be older.",
             "evidence": (("%s " % x["note"]) if x.get("note") else "") + "Sorted by plain code from your records. Your own idea is not counted as evidence."}
 
