@@ -152,9 +152,11 @@ def can_see(ch):
     return not isinstance(wanted, int) or len(read) * 2 >= wanted
 
 
-def read_dates(records):
+def read_dates(records, old=None):
     """The time each result is judged by. "Nothing changed" lets the pipeline skip a cycle (cost rule, 10 Nov 2026), but only
-    when the check could see the market: from 20 Nov to 1 Dec 2026 a blind one hid an outage."""
+    when the check could see the market: from 20 Nov to 1 Dec 2026 a blind one hid an outage. A change found since then
+    gets its normal time: the pipeline is judged from the last good moment in the old report, not from its older research
+    (19 Nov 2026: a change at 14:26 was called late at once, before its next run at 16:09)."""
     def get(path):
         x = records.get(path)
         return x if isinstance(x, dict) else {}
@@ -164,6 +166,12 @@ def read_dates(records):
         dates["market"] = None
     elif ch.get("as_of") and ch.get("changed") is False and str(ch["as_of"]) > str(dates.get("pipeline") or ""):
         dates["pipeline"] = ch["as_of"]
+    elif ch.get("changed") is True:
+        rows = (old if isinstance(old, dict) else {}).get("data") or []
+        good = ts(next((d.get("as_of") for d in rows if isinstance(d, dict) and d.get("id") == "pipeline"), None))
+        own, seen = ts(dates.get("pipeline")), ts(ch.get("as_of"))
+        if good and own and seen and own < good <= seen:
+            dates["pipeline"] = iso(good)
     return dates
 
 
@@ -316,7 +324,7 @@ def main():
         # without the run list a job would wrongly look late, so nothing is judged or sent this time
         print("health: skipped,", api_note)
         return 0
-    dates = read_dates(dict((d["path"], rj(d["path"], {})) for d in DATA))
+    dates = read_dates(dict((d["path"], rj(d["path"], {})) for d in DATA), old)
     logs = {}
     for name in LOGS:
         try:

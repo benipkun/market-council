@@ -1848,6 +1848,26 @@ class AnOutageIsNeverHidden(unittest.TestCase):
     def test_a_change_that_was_not_followed_by_research_is_still_late(self):
         self.assertEqual(self.stale("2026-12-02T06:20:00Z", self.ch("2026-12-02T15:00:00Z", changed=True), "2026-12-02T15:30:00"), ["pipeline"])
 
+    def test_a_new_change_gets_its_normal_time_before_the_pipeline_is_late(self):
+        # 19 Nov 2026: research at 06:17, nothing to do at 14:09, a change seen at 14:26, research at 16:21: that was on time
+        import health as H
+        own, ch = "2026-11-19T06:17:00Z", self.ch("2026-11-19T14:26:00Z", changed=True)
+        recs = {"digests/latest.json": {"as_of": own}, "state/changes.json": ch}
+
+        def late(good, now, r=recs):
+            d = H.read_dates(r, {"data": [{"id": "pipeline", "as_of": good}]} if good else None)
+            item = next(x for x in H.DATA if x["id"] == "pipeline")
+            return H.judge_data(item, d["pipeline"], datetime.datetime.fromisoformat(now + "+00:00"))["stale"]
+        self.assertFalse(late("2026-11-19T13:57:00Z", "2026-11-19T16:18:00"))
+        self.assertTrue(late("2026-11-19T13:57:00Z", "2026-11-19T19:10:00"))        # more than 5 hours after the last good check
+        self.assertTrue(late(None, "2026-11-19T16:18:00"))
+        for bad in ("2026-11-19T15:00:00Z", "2099-01-01T00:00:00Z", "x", "2026-11-18T10:00:00Z"):        # after the check, damaged or older
+            self.assertTrue(late(bad, "2026-11-19T16:18:00"), bad)
+        blind = dict(recs, **{"state/changes.json": self.ch("2026-11-19T14:26:00Z", 0)})
+        self.assertTrue(late("2026-11-19T13:57:00Z", "2026-11-19T16:18:00", blind))
+        with open(H.__file__, encoding="utf-8") as f:
+            self.assertIn("for d in DATA), old)", f.read())
+
     def test_the_alert_says_what_is_wrong_and_the_job_uses_these_rules(self):
         import changes
         import health as H
