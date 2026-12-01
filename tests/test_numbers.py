@@ -1261,7 +1261,7 @@ class Plans(unittest.TestCase):
         self.assertIn("cannot value", v["detail"])
 
     def test_a_very_jumpy_share_never_gets_a_stop_below_zero(self):
-        # FISN, 29 Oct 2026: no price history, so no maximum-loss level, and a movement-based stop of -$1.28
+        # a share with no price history, so no maximum-loss level, and a movement-based stop of -$1.28
         PL.MAX_LOSS = 0.30                                                      # the profile's maximum loss (run() sets it)
         PL.daily_vol = lambda closes, n=20: 0.30                                # 30% a day: twice its movement is past zero
         p = {"ticker": "JMP", "last_price": 3.31, "market_value": 38.23, "qty": 11.55445544, "cost_basis": 35.0}

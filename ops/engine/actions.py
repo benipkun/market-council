@@ -38,7 +38,7 @@ import trust as TR
 
 # Nasdaq's sector labels follow old industry codes: tobacco makers come out as Health Care ("Medicinal Chemicals and
 # Botanical Products") and the big grocers and discounters as Consumer Discretionary. Diversification uses the usual
-# sectors, so these are Consumer Staples (4 Nov 2026: "BUY MO ... same sector as your BDX (Health Care)").
+# sectors, so these are Consumer Staples (4 Nov 2026: one was labelled Health Care).
 STAPLES_INDUSTRIES = ("Medicinal Chemicals and Botanical Products", "Package Goods/Cosmetics", "Food Chains")
 STAPLES = ("MO", "PM", "BTI", "WMT", "COST", "BJ", "DG", "DLTR", "TGT", "KR", "ACI", "PG", "CL", "CHD", "EL", "UL", "HLN", "KVUE", "KMB")
 
@@ -176,7 +176,7 @@ def candidates(ctx):
     out = []
     hold, nav, lim = ctx["hold"], ctx["nav"], ctx["limits"]
     for c in ctx["cards"]:
-        # an idea you said yes to stays in the answer until the trade is in the books (4 Nov 2026: the DVN swap left the
+        # an idea you said yes to stays in the answer until the trade is in the books (4 Nov 2026: a swap left the
         # answer the moment Ben pressed yes, before he had placed it)
         if c.get("kind") not in ("idea", "buy") or c.get("status") not in ("open", "approved") or not c.get("ticker") or c["ticker"] == "portfolio":
             continue
@@ -432,7 +432,7 @@ def swap_for(x, s, ctx, why):
     b = buy_line(x, budget, ctx, "the sale of %s" % s)
     if not b:
         return None
-    # sell only what the buy needs (29 Nov 2026: $468 was sold to buy $71); the whole holding when the rest would be under the smallest order
+    # sell only what the buy needs (29 Nov 2026: far more was sold than the buy needed); the whole holding when the rest would be under the smallest order
     h = ctx["hold"][s]
     if h.get("qty") and h.get("price"):
         need = b["usd"] + b["fees"] + fee(b["usd"])
@@ -748,7 +748,7 @@ def today(ctx):
             x["skip_reason"] = "for diversification: %s is already in this list for %s" % (used[x["sector"]], x["sector"])
             continue
         # a holding is only sold to pay for an idea that beats the index fund
-        # a holding already sold for an idea above is never sold again (29 Nov 2026: two swaps both sold all of ANT)
+        # a holding already sold for an idea above is never sold again (29 Nov 2026: two swaps had sold the same holding)
         a = swap_line(x, ctx) if (x["fund_sell"] and x["fund_sell"] not in sold and tier(x) == 1) else None
         if not a:
             ch = swap_choices(x, ctx, sold)
@@ -857,7 +857,7 @@ def one_sale_each(acts):
 
 def swap_options(cands, acts, ctx, n=3):
     # every other clearly-better swap, best first, for "sell this, buy this instead". Each one is a different idea (30 Nov 2026:
-    # one buy of TXN was shown three times, paid by ANT, TRGP and PFE): no share is bought twice and no holding is sold twice,
+    # one buy was shown three times, each paid by a different holding): no share is bought twice and no holding is sold twice,
     # counting today's actions too
     bought = set(act_ticker(a) for a in acts if a["type"] in ("BUY", "SWAP"))
     sold = set(a["ticker"] if a["type"] == "SELL" else a["sell"]["ticker"] for a in acts if a["type"] in ("SELL", "SWAP"))
@@ -889,7 +889,7 @@ def verdicts_from(ctx):
     by_key = dict((a.get("key"), a) for a in acts if a["type"] in ("BUY", "SWAP", "SELL") and a.get("key"))
     cand = dict((x.get("key"), x) for x in cands if x.get("key"))
     # a share that is in today's answer through another card: its other cards point to that action (4 Nov 2026:
-    # "DVN: ... not a buy now" next to "SWAP ... buy DVN" read as the app contradicting itself)
+    # "X: ... not a buy now" next to "SWAP ... buy X" read as the app contradicting itself)
     named = {}
     for a in acts:
         if a["type"] in ("BUY", "SWAP", "SELL"):

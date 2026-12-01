@@ -280,7 +280,7 @@ class ConvictionGuard(unittest.TestCase):
 
 
 class ValueIsSharesTimesPrice(unittest.TestCase):
-    # 23 Nov 2026: a share logged at $108 while its quote was $87.64 kept its cost as its value, so the total was $111 too high
+    # 23 Nov 2026: a share kept its cost as its value after its price had moved, so the total was too high
     def snap(self):
         return {"cash": 0.0, "nav": 1000.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 1000.0}]}
 
@@ -558,7 +558,7 @@ class ForecastCoverage(unittest.TestCase):
 
 
 class SwapSafety(unittest.TestCase):
-    # 29 Nov 2026: two actions each sold the whole of one holding, and each sold $468 to buy about $71
+    # 29 Nov 2026: two actions each sold the whole of one holding, and each sold far more than its buy needed
     def two_ideas(self):
         c = ctx()
         card2 = dict(c["cards"][0], ticker="NEW2", id="I2", key="SCORE:NEW2")
@@ -737,6 +737,219 @@ class TrustedIdeas(unittest.TestCase):
         self.assertEqual(T.summary([one] * 20)["beat"], 20)
 
 
+class ForAndAgainst(unittest.TestCase):
+    # Ben, 1 Dec 2026: "if there is a my idea it list reasons for and againts it to help make my decision that can go for all the ideas"
+    def src(self, **kw):
+        ck = [{"id": "quality", "name": "Good margin", "pass": True, "reading": "margin 34%", "as_of": "2026-09-30"},
+              {"id": "value", "name": "Below fair value", "pass": False, "reading": "price $50, value $30", "as_of": "2026-11-27"},
+              {"id": "insiders", "name": "Insiders bought more", "pass": None, "reading": "no data", "as_of": None}]
+        d = {"decisions": {"keeps": {"KEPT": {}}, "cards": [{"ticker": "CARD", "status": "open", "kind": "idea", "key": "RULE:CARD", "source": "Short-term rule", "refreshed": "2026-11-30T10:00:00Z",
+                                                             "why": ["The entry condition was met"], "against": ["Your fill will differ."]},
+                                                            {"ticker": "GONE", "status": "expired", "kind": "idea", "why": ["old"]}],
+                           "trust_log": [{"ticker": "MINE", "status": "active", "until": "2027-03-01", "note": "comeback"}]},
+             "strategy": {"edge": {"rows": [{"t": "MINE", "checks": ck}, {"t": "KEPT", "checks": ck}]}},
+             "snapshot": {"positions": [{"ticker": t, "last_price": 50.0, "price_as_of": "2026-11-30T21:00Z"} for t in ("MINE", "KEPT")]},
+             "forecasts": {"as_of": "2026-11-30T22:00:00Z", "targets": {}}, "smart": {"alerts": []}, "theses": {"theses": []}, "results": {}, "files": {}, "memos": {}}
+        d.update(kw)
+        return d
+
+    def build(self, **kw):
+        import reasons as R
+        return R.build(self.src(**kw), "2026-12-01")["items"]
+
+    def test_checks_become_reasons_and_unknown_is_neither(self):
+        x = self.build()["MINE"]
+        self.assertEqual([r["text"] for r in x["for"]], ["Passed: Good margin. Reading: margin 34%"])
+        self.assertEqual([r["text"] for r in x["against"]], ["Did not pass: Below fair value. Reading: price $50, value $30"])
+        self.assertTrue(any("Insiders bought more" in m for m in x["missing"]))
+        self.assertTrue(all(r["source"] and r["as_of"] for r in x["for"] + x["against"]))
+
+    def test_a_conviction_holding_is_never_argued_about(self):
+        files = {"MINE": {"ticker": "MINE", "bull": {"text": "Better than KEPT on growth.", "source": "committee memo 2026-11-30"},
+                          "bear": {"items": [{"risk": "Same risks as Kept", "would_show_as": "x"}, {"risk": "Debt is high", "would_show_as": "a new loan"}], "source": "committee memo 2026-11-30"}}}
+        items = self.build(files=files, theses={"theses": [{"ticker": "KEPT", "idea": "x"}]})
+        self.assertNotIn("KEPT", items)
+        self.assertNotIn("kept", json.dumps(items).lower())
+        self.assertTrue(any("Debt is high" in r["text"] for r in items["MINE"]["against"]))
+
+    def test_bens_own_claim_is_shown_but_is_not_evidence(self):
+        x = self.build()["MINE"]
+        self.assertEqual((x["mine"], x["idea"]), (True, "comeback"))
+        self.assertNotIn("comeback", json.dumps(x["for"]))
+        y = self.build(theses={"theses": [{"ticker": "FILM", "idea": "box office", "red_flags": [{"date": "2026-09-21", "headline": "New debt", "source": "Bloomberg"}]}]})["FILM"]
+        self.assertEqual((y["mine"], y["idea"], y["for"]), (True, "box office", []))
+        self.assertEqual((y["against"][0]["text"], y["against"][0]["source"], y["against"][0]["as_of"]), ("New debt", "Bloomberg", "2026-09-21"))
+        self.assertFalse(self.build(decisions={"keeps": {}, "cards": [], "trust_log": [{"ticker": "MINE", "status": "active", "until": "2026-12-01", "note": "x"}]})["MINE"]["mine"])
+        self.assertTrue(self.build(results={"own": {"positions": [{"ticker": "MINE"}]}}, decisions={"keeps": {}, "cards": []})["MINE"]["mine"])
+
+    def test_committee_notes_carry_their_author_date_and_the_price_now(self):
+        # a memo can quote an old, frozen price
+        f = {"MINE": {"ticker": "MINE", "bull": {"text": "It held $40.00.", "source": "committee memo 2026-11-30"}, "bear": {"items": None}}}
+        x = self.build(files=f, memos={"MINE": {"date": "2026-11-30", "vote": {"decision": "DECLINE"}}})["MINE"]
+        n = [r for r in x["for"] if "40.00" in r["text"]][0]
+        self.assertEqual((n["kind"], n["as_of"]), ("notes", "2026-11-30"))
+        self.assertIn("written by Claude", n["source"])
+        self.assertEqual((x["price"], x["price_as_of"]), (50.0, "2026-11-30T21:00Z"))
+        self.assertTrue(any("committee" in r["text"].lower() and "DECLINE" in r["text"] for r in x["against"]))
+        self.assertFalse(any("MORE WORK" in r["text"] for r in self.build(memos={"MINE": {"date": "2026-11-30", "vote": {"decision": "MORE WORK"}}})["MINE"]["for"]))
+
+    def test_a_moat_note_is_not_a_case_for_buying(self):
+        # with no case for it, the company file repeats the moat note, which said "No clear moat"
+        f = {"MINE": {"ticker": "MINE", "bull": {"text": "No clear moat: costs are high.", "source": "committee memo 2026-11-16"}}}
+        x = self.build(files=f, memos={"MINE": {"date": "2026-11-16", "memo": {"moat": "No clear moat: costs are high."}, "vote": {"decision": "DECLINE"}}})["MINE"]
+        self.assertNotIn("No clear moat", json.dumps(x["for"]))
+        self.assertTrue(any("no case for it" in m for m in x["missing"]))
+
+    def test_old_position_figures_are_left_out_and_an_old_price_is_named(self):
+        # position figures in a note are worked out from the price of that day
+        f = {"MINE": {"ticker": "MINE", "bear": {"items": [{"risk": "Already underwater", "would_show_as": "40% below its cost (pack: position)"},
+                                                           {"risk": "No accounts yet", "would_show_as": "no filing"}], "source": "committee memo 2026-11-30"}}}
+
+        def memo(price):
+            return {"MINE": {"date": "2026-11-30", "vote": {"decision": "MORE WORK"}, "memo": {"key_numbers": [{"name": "Share price", "value": "$%s (pack)" % price}]}}}
+        x = self.build(files=f, memos=memo("40.00"))["MINE"]
+        self.assertNotIn("underwater", json.dumps(x["against"]))
+        self.assertTrue("No accounts yet" in json.dumps(x["against"]) and any("left out" in m for m in x["missing"]))
+        self.assertTrue("$40.00" in x["note"] and "$50.00" in x["note"])
+        self.assertEqual(self.build(files=f, memos=memo("49.00"))["MINE"]["note"], "")
+        self.assertEqual(self.build(memos=memo("1,050.00"))["MINE"]["note"].count("$1,050.00"), 1)
+
+    def test_no_screen_or_answer_counts_the_reasons(self):
+        import answer as AN
+        a = AN.reasons_answer("Reasons for and against MINE?", {"for_and_against": {"MINE": self.build()["MINE"]}})
+        self.assertIsNone(re.search(r"[0-9]+ (reasons )?(for|against)", a["answer"]))
+        with open(os.path.join(HERE, "..", "mc", "p27.js"), encoding="utf-8") as h:
+            js = h.read()
+        self.assertNotRegex(js, r'length[)]?[+]" (for|against)|name[+]" [(]"[+]xs[.]length')
+
+    def test_one_bad_record_never_stops_the_list(self):
+        bad = ["text", None, 5, []]
+        for kw in ({"snapshot": {"positions": bad}}, {"theses": bad}, {"theses": {"theses": bad + [{"ticker": "MINE", "idea": 5, "red_flags": bad}]}}, {"results": bad}, {"strategy": {"edge": {"rows": bad + [{"t": "MINE", "checks": bad}]}}},
+                   {"files": {"MINE": {"ticker": "MINE", "bull": "text", "bear": bad, "news": bad}}}, {"files": {"MINE": "text"}}, {"memos": {"MINE": "text"}}, {"memos": {"MINE": {"vote": "x", "memo": {"key_numbers": bad + [{"name": "Price", "value": "$,"}]}}}},
+                   {"smart": {"alerts": bad + [{"ticker": "MINE", "what": "P - Purchase", "value": "n/a"}]}}, {"forecasts": bad},
+                   {"forecasts": {"targets": {"MINE": {"h": {"1y": {"f": {"beat": {"p": "high", "cases": "many"}}}}}}}},
+                   {"decisions": {"keeps": {}, "trust_log": bad, "cards": bad + [{"ticker": "MINE", "status": "open", "kind": "idea", "why": "One whole sentence", "against": 5}]}}):
+            self.assertIsInstance(self.build(**kw), dict, kw)
+        x = self.build(decisions={"keeps": {}, "cards": [{"ticker": "CARD", "status": "open", "kind": "idea", "why": "One whole sentence"}]})["CARD"]
+        self.assertEqual([r["text"] for r in x["for"]], ["One whole sentence"])
+        self.assertEqual(x["for"][0]["as_of"], "date not given")
+
+    def test_a_failed_build_clears_the_old_list(self):
+        import reasons as R
+        d, old = tempfile.mkdtemp(), (R.ROOT, R.build)
+        os.makedirs(os.path.join(d, "state"))
+        p = os.path.join(d, "state", "reasons.json")
+        with open(p, "w") as f:
+            json.dump({"items": {"OLD": {}}}, f)
+        try:
+            R.ROOT, R.build = d, lambda s, t: 1 / 0
+            with self.assertRaises(ZeroDivisionError):
+                R.run("2026-12-01T00:00:00Z")
+            with open(p) as f:
+                got = json.load(f)
+            self.assertEqual((got["items"], got["failed"]), ({}, True))
+        finally:
+            R.ROOT, R.build = old
+            shutil.rmtree(d)
+
+    def test_the_conviction_name_is_kept_out_of_ideas_sources_and_company_names(self):
+        dec = {"keeps": {"KEPT": {}, "A": {}}, "cards": [], "trust_log": [{"ticker": "MINE", "status": "active", "until": "2027-03-01", "note": "like kept, it grows"}]}
+        files = {"KEPT": {"ticker": "KEPT", "name": "Wheelhouse Technologies, Inc."},
+                 "MINE": {"ticker": "MINE", "bull": {"text": "It beats Wheelhouse on a growth measure.", "source": "x"}, "bear": {"items": [{"risk": "Debt is a risk"}]}}}
+        items = self.build(decisions=dec, files=files, theses={"theses": [{"ticker": "FILM", "idea": "As big as Wheelhouse", "red_flags": [{"headline": "New debt", "source": "Kept News"}]}]})
+        self.assertIsNone(re.search("kept|wheelhouse", json.dumps(items), re.I))
+        self.assertTrue(items["MINE"]["mine"] and items["FILM"]["mine"])
+        self.assertIn("Debt is a risk", json.dumps(items["MINE"]["against"]))       # a one-letter ticker never matches the word "a"
+        with open(os.path.join(HERE, "..", "mc", "p27.js"), encoding="utf-8") as h:
+            self.assertIn("keeps", h.read())
+
+    def test_asked_about_a_conviction_holding_the_answer_is_bens_decision(self):
+        import answer as AN
+        f = {"for_and_against": {}, "standing_decisions": {"KEPT": {"target": 99.0, "by": "2027-10-05"}}, "system_answer": {"lines": ["SWAP X for Y."]}}
+        for q in ("Reasons for and against KEPT?", "Should I sell KEPT? Pros and cons", "For and against KEPT or MINE?"):
+            t = AN.render(AN.reasons_answer(q, dict(f, for_and_against={"MINE": self.build()["MINE"]})))
+            self.assertTrue(t.startswith("KEPT is your conviction holding") and "$99.00" in t and "2027-10-05" in t, t)
+            self.assertIsNone(re.search(r"AGAINST:|SWAP|sell|trim", t), t)
+        self.assertIsNone(AN.reasons_answer("What is KEPT worth?", f))
+
+    def test_the_forecast_is_not_cut_from_the_answer(self):
+        import answer as AN
+        xs = [{"text": "Passed: check %d" % n, "source": "s", "as_of": "d", "kind": "check"} for n in range(12)] + [{"text": "The model gives it 60%", "source": "s", "as_of": "d", "kind": "forecast"}]
+        t = AN.render(AN.reasons_answer("pros and cons of MINE", {"for_and_against": {"MINE": {"note": "", "missing": [], "for": xs, "against": []}}}))
+        self.assertTrue("The model gives it 60%" in t and "more on the FOR & AGAINST screen" in t)
+
+    def test_the_answer_keeps_the_warnings_and_dates(self):
+        import answer as AN
+        x = {"MINE": {"ticker": "MINE", "note": "", "missing": [], "against": [], "for": [{"text": "The model gives it 70% (estimate from 50 similar past cases; unproven live)", "source": "Forecaster", "as_of": "date not given"},
+                                                                                          {"text": "word " * 80, "source": "s", "as_of": "2026-11-30"}]}}
+        t = AN.render(AN.reasons_answer("pros and cons of MINE.", {"for_and_against": x}))
+        self.assertIn("unproven live", t)
+        self.assertIn("...", t)
+        self.assertNotIn("None", t)
+
+    def test_the_question_decides_whether_the_lists_are_the_answer(self):
+        import answer as AN
+        it = {"MINE": self.build()["MINE"], "ON": dict(self.build()["MINE"], ticker="ON")}
+        for q in ("What are the reasons for the MINE drop?", "Who are the pros buying MINE?", "Reasons for and against KEPT?", "For and against buying shares on the dip?", "For and against MINE or ON?"):
+            self.assertIsNone(AN.reasons_answer(q, {"for_and_against": AN.reasons_for(q, it)}), q)
+            self.assertFalse(len(AN.reasons_for(q, it)) == 1 and AN.REASONS.search(q), q)
+        for q in ("Reasons for and against MINE.", "what are the pros and cons of mine?", "reasons against MINE", "For and against ON?"):
+            self.assertEqual(len(AN.reasons_for(q, it)), 1, q)
+        self.assertEqual(AN.reasons_for("How much MINE should I buy?", it), {})      # no new figures in the facts of other questions
+        q = "Should I sell MINE? Reasons for and against"
+        a = AN.reasons_answer(q, {"for_and_against": AN.reasons_for(q, it), "system_answer": {"head": "h", "lines": ["HOLD MINE: above your line.", None]}})
+        self.assertTrue(a["answer"].startswith("HOLD MINE: above your line."))
+        self.assertIn("both sides", a["answer"])
+
+    def test_the_forecast_is_a_reason_only_when_it_says_something(self):
+        def fc(p, cases=500):
+            return {"as_of": "2026-11-30T22:00:00Z", "targets": {"MINE": {"h": {"1y": {"f": {"beat": {"p": p, "cases": cases}}}}}}}
+
+        def where(f):
+            x = self.build(forecasts=f)["MINE"]
+            return tuple(sum("to beat the S&P 500 fund" in r["text"] for r in x[k]) for k in ("for", "against"))
+        self.assertEqual([where(fc(.6)), where(fc(.4)), where(fc(.5)), where(fc(.9, 19)), where({"targets": {"MINE": {"none": "no history"}}})],
+                         [(1, 0), (0, 1), (0, 0), (0, 0), (0, 0)])
+        self.assertTrue(any("too few cases" in m for m in self.build(forecasts=fc(.9, 19))["MINE"]["missing"]))
+
+    def test_insiders_and_news_only_count_for_their_own_share(self):
+        al = [{"ticker": "MINE", "what": "P - Purchase", "value": 5000000.0, "filed": "2026-11-23"}, {"ticker": "MINE", "what": "S - Sale", "value": -2000000.0, "filed": "2026-11-20"},
+              {"ticker": "KEPT", "what": "S - Sale", "value": -9.0, "filed": "2026-11-20"}]
+        news = [{"title": "Good", "thesis": "strengthens", "first_seen": "2026-11-29T01:00:00Z", "url": "javascript:alert(1)"}, {"title": "Bad", "thesis": "weakens", "first_seen": "2026-11-28T01:00:00Z", "url": "https://x.y/z"},
+                {"title": "Nothing", "thesis": "no change", "first_seen": "2026-11-28T01:00:00Z"}]
+        x = self.build(smart={"alerts": al}, files={"MINE": {"ticker": "MINE", "news": news}})["MINE"]
+        f, a = json.dumps(x["for"]), json.dumps(x["against"])
+        self.assertIn("$5,000,000", f)
+        self.assertIn("$2,000,000", a)
+        self.assertTrue("Good" in f and "Bad" in a and "Nothing" not in f + a and "javascript" not in f and "https://x.y/z" in a)
+
+    def test_open_cards_are_covered_and_closed_ones_are_not(self):
+        items = self.build()
+        self.assertEqual(([r["text"] for r in items["CARD"]["for"]], [r["text"] for r in items["CARD"]["against"]]), (["The entry condition was met"], ["Your fill will differ."]))
+        self.assertNotIn("GONE", items)
+
+    def test_it_gives_no_score_and_no_action_uses_it(self):
+        x = self.build()["MINE"]
+        self.assertEqual(set(x), {"ticker", "mine", "idea", "price", "price_as_of", "for", "against", "missing", "note"})
+        for f in ("actions", "allocation", "plans", "forecast"):
+            with open(os.path.join(HERE, "..", "ops", "engine", f + ".py"), encoding="utf-8") as h:
+                self.assertNotIn("reasons.json", h.read())
+
+    def test_ant_names_the_conflict(self):
+        x = self.build(decisions={"keeps": {}, "cards": [], "trust_log": [{"ticker": "ANT", "status": "active", "until": "2027-03-01", "note": ""}]})["ANT"]
+        self.assertIn("Anthropic", x["note"])
+        self.assertEqual(self.build()["MINE"]["note"], "")
+
+    def test_the_advisor_lists_them_without_a_claude_call(self):
+        import answer as AN
+        item = dict(self.build()["MINE"])
+        facts = {"for_and_against": {"MINE": item}}
+        a = AN.reasons_answer("What are the reasons for and against MINE?", facts)
+        self.assertTrue("Good margin" in json.dumps(a) and "Below fair value" in json.dumps(a))
+        self.assertIsNone(AN.reasons_answer("Reasons for and against KEPT?", facts))
+        self.assertIsNone(AN.reasons_answer("What is MINE worth?", facts))
+
+
 class CopiedEngineFiles(unittest.TestCase):
     # 1 Dec 2026: the questions job copies a named list of engine files; a new import missing from that list stops every answer
     def test_every_engine_file_a_job_needs_is_copied(self):
@@ -752,7 +965,7 @@ class CopiedEngineFiles(unittest.TestCase):
 
 
 class OneSwapPerIdea(unittest.TestCase):
-    # 30 Nov 2026: the answer bought TXN by selling ANT, and "other swaps" offered TXN again by selling TRGP and PFE
+    # 30 Nov 2026: the answer made a swap, and "other swaps" offered the same buy again, paid by other holdings
     def options(self, pairs, acts=()):
         # pairs: (sold, bought, margin); the pricing of each swap is tested elsewhere
         cands = [{"t": t} for t in sorted(set(p[1] for p in pairs))]
@@ -766,17 +979,17 @@ class OneSwapPerIdea(unittest.TestCase):
             A.swap_choices, A.swap_better, A.check_lines = old
 
     def test_a_share_bought_in_the_answer_is_not_offered_again(self):
-        acts = [{"type": "SWAP", "ticker": "TXN", "sell": {"ticker": "ANT"}, "buy": {"ticker": "TXN"}}]
-        self.assertEqual(self.options([("TRGP", "TXN", .3), ("PFE", "TXN", .2)], acts), [])
-        self.assertEqual(self.options([("PFE", "TXN", .2)], [{"type": "BUY", "ticker": "TXN"}]), [])
+        acts = [{"type": "SWAP", "ticker": "IDEAX", "sell": {"ticker": "HOLDA"}, "buy": {"ticker": "IDEAX"}}]
+        self.assertEqual(self.options([("HOLDB", "IDEAX", .3), ("HOLDC", "IDEAX", .2)], acts), [])
+        self.assertEqual(self.options([("HOLDC", "IDEAX", .2)], [{"type": "BUY", "ticker": "IDEAX"}]), [])
 
     def test_a_holding_sold_in_the_answer_is_not_sold_again(self):
-        acts = [{"type": "SWAP", "ticker": "TXN", "sell": {"ticker": "ANT"}, "buy": {"ticker": "TXN"}}, {"type": "SELL", "ticker": "PFE"}]
-        self.assertEqual(self.options([("ANT", "URI", .3), ("PFE", "URI", .2), ("TRGP", "URI", .1)], acts), [("TRGP", "URI")])
+        acts = [{"type": "SWAP", "ticker": "IDEAX", "sell": {"ticker": "HOLDA"}, "buy": {"ticker": "IDEAX"}}, {"type": "SELL", "ticker": "HOLDC"}]
+        self.assertEqual(self.options([("HOLDA", "IDEAY", .3), ("HOLDC", "IDEAY", .2), ("HOLDB", "IDEAY", .1)], acts), [("HOLDB", "IDEAY")])
 
     def test_each_option_is_a_different_swap_best_first(self):
-        self.assertEqual(self.options([("TRGP", "TXN", .3), ("PFE", "TXN", .2), ("TRGP", "URI", .25), ("PFE", "URI", .1)]),
-                         [("TRGP", "TXN"), ("PFE", "URI")])
+        self.assertEqual(self.options([("HOLDB", "IDEAX", .3), ("HOLDC", "IDEAX", .2), ("HOLDB", "IDEAY", .25), ("HOLDC", "IDEAY", .1)]),
+                         [("HOLDB", "IDEAX"), ("HOLDC", "IDEAY")])
 
     def test_two_cards_for_one_share_give_one_action(self):
         c = ctx()
@@ -1065,7 +1278,7 @@ class PriceFallback(unittest.TestCase):
         prices.refresh(s, fetch=lambda t: {}, fallback=lambda t: (90.0, "2026-11-27"))
         self.assertTrue(s["positions"][0]["price_as_of"].startswith("2026-11-27"))
 
-    # 29 Nov 2026: the delayed-quote source had no ANT, so its value stayed at the 23 Nov price while shown as live
+    # 29 Nov 2026: the delayed-quote source did not have one share, so its value stayed at an old price while shown as live
     def test_a_newer_second_source_price_is_used(self):
         import prices
         s = {"cash": 0.0, "positions": [{"ticker": "NEW", "qty": 10.0, "last_price": 80.0, "market_value": 800.0, "price_as_of": "2026-11-23T23:00:00Z"}]}

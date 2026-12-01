@@ -624,7 +624,7 @@ def run(now=None, closes=None, net=True):
         return [a.get("line") for a in acts if t in (a.get("ticker"), (a.get("sell") or {}).get("ticker"), (a.get("buy") or {}).get("ticker"))]
     def sig_for(t):
         # what the action is (type and shares named), not its wording: a reworded line or a new price is no change
-        # (4 Nov 2026: a sector-label fix sent "After MO's results the action list changed")
+        # (4 Nov 2026: a sector-label fix sent "After X's results the action list changed")
         return sorted("%s %s>%s" % (a.get("type"), (a.get("sell") or {}).get("ticker") or "", (a.get("buy") or {}).get("ticker") or a.get("ticker") or "")
                       for a in acts if a.get("type") != "HOLD" and t in (a.get("ticker"), (a.get("sell") or {}).get("ticker"), (a.get("buy") or {}).get("ticker")))
     seen = prev.get("action_sigs")

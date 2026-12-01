@@ -152,6 +152,7 @@ def gather(q, conv=None, fresh=True):
          "partners_bottom_line": st.get("bottom_line"),
          "results": dict((k, (rj("state/results.json", {}) or {}).get(k)) for k in ("system_line", "own", "conviction_line", "total_line")),
          "behaviour": behaviour_facts(ts),
+         "for_and_against": dict((t, x) for t, x in reasons_for(q, (rj("state/reasons.json", {}) or {}).get("items")).items() if t not in (dec.get("keeps") or {})),
          "earnings": earnings_facts(ts + [c.get("ticker") for c in ((rj("state/earnings.json", {}) or {}).get("calendar") or [])[:3]]),
          "company_files": file_facts([named] if named else held[:3]),
          "news_that_matters": [dict((k, x.get(k)) for k in ("ticker", "title", "type", "money", "past", "thesis", "first_seen")) for x in ((rj("state/news/today.json", {}) or {}).get("items") or [])],
@@ -268,6 +269,48 @@ def short_reason(reason, limit=40):
     if len(words) > limit:
         r = " ".join(words[:limit]).split(", ")[0] if ", " in " ".join(words[:limit]) else " ".join(words[:limit])
     return r + "."
+
+
+REASONS = re.compile(r"\b(for (and|or) against|pros and cons|reasons? against)\b", re.I)
+TO_DO = re.compile(r"\b(should i|buy|sell|swap|how much|trim)\b", re.I)
+
+
+def reasons_for(q, items):
+    """The lists a question asks for. Empty for every other question, so their facts do not change. A one- or two-letter
+    ticker counts only in capitals ("ON" is a share, "on" is a word)."""
+    if not REASONS.search(q or ""):
+        return {}
+    words = set(w.strip(".") for w in re.findall(r"[A-Za-z0-9.]+", q))
+    up = set(w.upper() for w in words if len(w) > 2) | set(w for w in words if w.isupper())
+    return dict((t, x) for t, x in (items or {}).items() if t in up)
+
+
+def reasons_answer(q, facts):
+    """ "Reasons for and against X?" (1 Dec 2026): both sides as sorted by ops/engine/reasons.py, with no Claude call and no
+    verdict. When the question also asks what to do, the action list's own line comes first."""
+    items, kept = reasons_for(q, facts.get("for_and_against")), reasons_for(q, facts.get("standing_decisions"))
+    if kept:
+        # Ben's standing decision: a conviction holding is not argued about, so the answer is the decision itself
+        t, k = sorted(kept.items())[0]
+        return {"answer": "%s is your conviction holding, kept by your choice, so no list of reasons is made for it." % t,
+                "why": ["Your target: %s. Your review date: %s." % (("$%.2f" % float(k["target"])) if k.get("target") else "not set", k.get("by") or "not set")],
+                "would_change": "Only you change this decision.", "evidence": "Your standing decision in your records."}
+    if len(items) != 1:
+        return None
+    t, x = next(iter(items.items()))
+
+    def rows(name, xs):
+        out = []
+        xs = sorted(xs, key=lambda r: r.get("kind") != "forecast")      # the forecast first, so the limit never hides it
+        for r in xs[:8]:
+            w = r["text"].split()           # cut by length only: the warnings in brackets stay
+            out.append("%s: %s [%s, %s]" % (name, " ".join(w[:60]) + ("..." if len(w) > 60 else ""), r["source"], r["as_of"]))
+        return out + (["%s: more on the FOR & AGAINST screen." % name] if len(xs) > 8 else []) or ["%s: nothing in your records yet." % name]
+    do = next((str(l) for l in (facts.get("system_answer") or {}).get("lines") or [] if l), None) if TO_DO.search(q) else None
+    return {"answer": ("%s " % do if do else "") + "Here are both sides of %s from your records. They are not a score: one strong reason can outweigh several weak ones. You decide." % t,
+            "why": rows("FOR", x["for"]) + rows("AGAINST", x["against"]) + (["Some points are not known; the FOR & AGAINST screen lists them."] if x["missing"] else []),
+            "would_change": "New results, news or a price move. Each reason shows its date; a price inside a note can be older.",
+            "evidence": (("%s " % x["note"]) if x.get("note") else "") + "Sorted by plain code from your records. Your own idea is not counted as evidence."}
 
 
 def topic_answer(q, facts):
@@ -439,7 +482,7 @@ def topic_answer(q, facts):
 
 def code_answer(sys_ans, facts):
     # the system's own answer in the same order, from the action list's numbers
-    t_ans = topic_answer(facts.get("question") or "", facts)
+    t_ans = reasons_answer(facts.get("question") or "", facts) or topic_answer(facts.get("question") or "", facts)
     if t_ans:
         return t_ans
     a = (sys_ans.get("actions") or [{}])[0]
@@ -524,6 +567,9 @@ def instructions():
 def reply(q, conv=None, fresh=True, use_ai=True):
     facts, sys_ans = gather(q, conv, fresh)
     meta = {"model": "code", "checked": True, "cost": 0.0, "note": None}
+    both = reasons_answer(q, facts)
+    if both:
+        return render(both), meta
     if use_ai and os.environ.get("ANTHROPIC_API_KEY", "").strip():
         model, why = pick_model(spent())
         if model:

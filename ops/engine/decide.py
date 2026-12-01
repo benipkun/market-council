@@ -1557,7 +1557,7 @@ def main():
         plan.pop(k, None)
     plan["part"], plan["next_part_due"] = part, max(due, day(now)).isoformat() if plan["needed"] else None
 
-    # 17 Nov 2026: a greyed card today's answer did not weigh (PFE, raised under the old 25% cap) kept its "Buy $..." title,
+    # 17 Nov 2026: a greyed card today's answer did not weigh kept its "Buy $..." title,
     # so the contradiction check failed every run. A greyed card never says buy or sell: it says it is not an action today.
     for c in cards:
         if c.get("status") == "open" and c.get("greyed") and re.match(r"^\s*(Buy|Sell|BUY|SELL)\b", str(c.get("title") or "")):
@@ -1632,6 +1632,12 @@ def main():
         print("actions:", "; ".join("%s %s" % (a["type"], a.get("ticker") or "") for a in acts["actions"]))
     except Exception as e:
         print("actions: the action list was not written (%s: %s)" % (type(e).__name__, str(e)[:120]))
+    # reasons for and against every idea (1 Dec 2026): sorted from the records, read by no order, size or action
+    try:
+        import reasons
+        print("reasons: %d ideas" % len(reasons.run(now)["items"]))
+    except Exception as e:
+        print("reasons: not written (%s: %s)" % (type(e).__name__, str(e)[:120]))
     # every logged trade checked against the books and classified, and the portfolio's exposure (the health job sends the phone message)
     try:
         import tradecheck

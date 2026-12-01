@@ -15,7 +15,7 @@ import os
 
 ROOT = os.environ.get("MC_ROOT", ".")
 # Which buys the Council suggested: tickers with an offered idea or decision card on or before the buy day. Ben's own:
-# NVO and CHWY (bought 25 Sep 2026, before the decision desk) and FISN (bought 28 Oct 2026 with no card).
+# bought before the decision desk existed, or with no card.
 OWN_BEFORE_DESK = "2026-10-01"
 
 
