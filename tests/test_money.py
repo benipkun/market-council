@@ -333,9 +333,9 @@ class DoNothingReason(unittest.TestCase):
         self.assertLess(r.index("BBB +5.0%"), r.index("AAA +2.0%"))
         self.assertNotIn("CCC", r)
 
-    def test_ideas_that_truly_lose_keep_the_old_reason(self):
+    def test_ideas_that_truly_lose_are_not_shown_as_waiting_for_cash(self):
         r = A.why_nothing([{"t": "DDD", "edge": -0.01, "held_back": ["price check failed"], "fc": {}, "index_edge": 0.08}], {"stale": [], "free_cash": 500.0})
-        self.assertTrue(r.startswith("No idea is expected to make money"), r)
+        self.assertTrue(r.startswith("No idea's estimated gain after fees is above the S&P 500's"), r)
 
 
 class PhoneDelivery(unittest.TestCase):
@@ -1246,6 +1246,120 @@ class LivePrices(unittest.TestCase):
             prices.sources = old
 
 
+class BeatTheSP500(unittest.TestCase):
+    # Ben, 1 Dec 2026: yes to "a ticket needs a higher estimated gain than the S&P 500 over the same time"; others stay on paper
+    def buys(self, acts):
+        return [a for a in acts if a["type"] in ("BUY", "SWAP")]
+
+    def test_only_an_idea_above_the_sp500_qualifies(self):
+        for edge, index, ok in ((0.05, 0.04, True), (0.04, 0.04, False), (0.03, 0.04, False), (-0.01, -0.02, False), (None, 0.0, False), (0.05, None, False)):
+            self.assertEqual(A.qualifies({"held_back": [], "edge": edge, "index_edge": index}), ok, (edge, index))
+
+    def test_the_rule_holds_after_fees_too(self):
+        for e, i, ok in ((5.01, 5.0, True), (5.0, 5.0, False), (4.0, 5.0, False), (-1.0, -2.0, False), (None, 1.0, False), (1.0, None, False)):
+            self.assertEqual(A.wins({"expected_usd": e, "index_usd": i}), ok, (e, i))
+
+    def every_way(self, c):
+        acts, cands = A.today(c)
+        return {"today": acts, "options": A.swap_options(cands, acts, c), "money": A.plan_amount(400.0, c), "buy": A.buy_one("NEW", None, c),
+                "buy amount": A.buy_one("NEW", 150.0, c), "sell": A.should_sell("OLD", c)}
+
+    def test_no_way_of_asking_gives_a_ticket_below_the_sp500(self):
+        good = self.every_way(ctx())
+        for way in ("today", "money", "buy", "buy amount"):
+            self.assertTrue(self.buys(good[way]), way)                        # the same idea is a ticket while it is above the S&P 500
+        for way, acts in self.every_way(ctx(index_mu=9.0)).items():
+            self.assertEqual(self.buys(acts), [], way)
+        old = A.wins
+        try:
+            A.wins = lambda a: False                                          # above it before fees, but not after them at the real size
+            for way, acts in self.every_way(ctx()).items():
+                self.assertEqual(self.buys(acts), [], way)
+        finally:
+            A.wins = old
+
+    def test_the_idea_stays_visible_on_paper_with_its_reason(self):
+        c = ctx(index_mu=9.0)
+        v = A.verdicts_from(c)["SCORE:NEW"]
+        self.assertFalse(v["buy"])
+        self.assertTrue(v["label"].startswith("PAPER ONLY") and "S&P 500" in v["label"], v["label"])
+        self.assertIn("S&P 500", A.final_answer(A.today(c)[0])["reason"])
+
+    def test_a_rejected_ticket_uses_no_cash(self):
+        c = ctx(hold={}, keeps={})
+        c["cards"] = [dict(c["cards"][0], funding={}), dict(c["cards"][0], ticker="NEW2", id="I2", key="SCORE:NEW2", funding={})]
+        c["fct"]["NEW2"] = c["fct"]["NEW"]
+        c["free_cash"] = c["cash"] = 160.0                                     # enough for one of the two
+        old, seen = A.wins, []
+        try:
+            A.wins = lambda a: seen.append(a["ticker"]) or len(seen) > 1
+            self.assertEqual(len(self.buys(A.today(c)[0])), 1)
+        finally:
+            A.wins = old
+
+    def test_a_failed_run_never_brings_back_tickets_made_under_old_rules(self):
+        old_ticket = {"headline": "DO THIS 1 THING", "lines": ["1. BUY 2 OLDIDEA."], "text": "x", "action_keys": ["K"], "action_tickers": ["OLDIDEA"]}
+        wrong_run = {"headline": "DO THIS 1 THING", "lines": ["1. BUY 2 WRONG."], "text": "y", "action_keys": ["W"], "action_tickers": ["WRONG"]}
+        for good, shown in (({"final": old_ticket}, False), ({"final": old_ticket, "rules": "an older set"}, False), (None, False), ("damaged", False),
+                            ({"final": old_ticket, "rules": C.RULES}, True)):
+            d = tempfile.mkdtemp()
+            try:
+                os.makedirs(os.path.join(d, "state"))
+                C.ROOT = d
+                with open(os.path.join(d, "state", "actions.json"), "w") as f:
+                    json.dump({"actions": [], "final": wrong_run}, f)
+                if good is not None:
+                    with open(os.path.join(d, "state", "actions_last_good.json"), "w") as f:
+                        json.dump(good, f)
+                brief = sys.modules.get("render_brief")
+                sys.modules["render_brief"] = type(sys)("render_brief")        # the real one writes a brief next to the public code
+                sys.modules["render_brief"].main = lambda: None
+                try:
+                    C.fail(["a problem"])
+                finally:
+                    sys.modules.pop("render_brief")
+                    if brief:
+                        sys.modules["render_brief"] = brief
+                with open(os.path.join(d, "state", "actions.json")) as f:
+                    fin = json.load(f)["final"]
+                self.assertNotIn("WRONG", json.dumps(fin))                    # the answer that failed its checks is never shown either
+                self.assertEqual("OLDIDEA" in json.dumps(fin), shown, good)
+                self.assertTrue(fin["stale"])
+                if not shown:
+                    self.assertEqual((fin["headline"], fin["lines"], fin["action_keys"], fin["action_tickers"]), ("DO NOTHING TODAY", [], [], []))
+                    self.assertIn("failed its checks", fin["reason"])
+            finally:
+                C.ROOT = "."
+                shutil.rmtree(d)
+        with open(os.path.join(HERE, "..", "ops", "engine", "consistency.py"), encoding="utf-8") as f:
+            self.assertIn('"rules": RULES', f.read())
+
+    def test_a_real_ticket_never_says_it_trails_the_sp500(self):
+        c = ctx()
+        c["fct"]["NEW"]["h"]["1m"]["f"]["beat"]["p"] = 0.4                     # the Forecaster doubts it, but its estimate is above the S&P 500
+        a = self.buys(A.today(c)[0])[0]
+        self.assertTrue(A.wins(a))
+        self.assertNotIn("trails", a["line"] + " ".join(a["flags"]))
+
+    def test_the_check_catches_a_ticket_below_the_sp500(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "state"))
+            with open(os.path.join(d, "state", "decisions.json"), "w") as f:
+                json.dump({"cards": [], "keeps": {}, "quotes": {"NEW": {"ccy": "USD", "kind": "stock"}}}, f)
+            for e, i, bad in ((5.0, 4.0, False), (4.0, 4.0, True), (None, 4.0, True)):
+                for where in ("actions", "swap_options", "monthly_answer"):
+                    with open(os.path.join(d, "state", "actions.json"), "w") as f:
+                        json.dump({where: [{"type": "BUY", "ticker": "NEW", "expected_usd": e, "index_usd": i}]}, f)
+                    self.assertEqual("above the S&P 500" in " ".join(C.check_conviction(d)), bad, (where, e, i))
+                with open(os.path.join(d, "state", "actions.json"), "w") as f:
+                    json.dump({"sell_answers": {"OLD": [{"type": "SWAP", "ticker": "NEW", "sell": {"ticker": "OLD"}, "buy": {"ticker": "NEW"}, "expected_usd": e, "index_usd": i}]}}, f)
+                self.assertEqual("above the S&P 500" in " ".join(C.check_conviction(d)), bad, ("sell answers", e, i))
+        finally:
+            C.ROOT = "."
+            shutil.rmtree(d)
+
+
 class StocksOnlyInDollars(unittest.TestCase):
     # Ben, 1 Dec 2026: "no bonds, no ETFs. It's out of the thinking" and "I do not hold euros ... only USD"
     def q(self, px=100.0, ccy="USD", **kw):
@@ -1373,7 +1487,7 @@ class StocksOnlyInDollars(unittest.TestCase):
                 return " ".join(C.check_conviction(d))
             self.assertIn("a fund", bad({"type": "BUY", "ticker": "SPY"}, {"SPY": {"ccy": "USD"}}))
             self.assertIn("US dollars", bad({"type": "SWAP", "ticker": "NEW", "sell": {"ticker": "OLD"}, "buy": {"ticker": "NEW"}}, {"NEW": {"ccy": "EUR"}}))
-            self.assertEqual(bad({"type": "BUY", "ticker": "NEW"}, {"NEW": {"ccy": "USD", "kind": "stock"}}), "")
+            self.assertEqual(bad({"type": "BUY", "ticker": "NEW", "expected_usd": 2.0, "index_usd": 1.0}, {"NEW": {"ccy": "USD", "kind": "stock"}}), "")
             self.assertIn("company share", bad({"type": "BUY", "ticker": "SMH"}, {"SMH": {"ccy": "USD", "kind": "fund"}}))
             self.assertEqual(bad({"type": "SELL", "ticker": "SPY"}, {}), "")
         finally:

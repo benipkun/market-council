@@ -68,11 +68,15 @@ def check_conviction(root=None):
     # stocks only, in confirmed US dollars (Ben, 1 Dec 2026)
     quotes = (rj("state/decisions.json", {}) or {}).get("quotes")
     quotes = quotes if isinstance(quotes, dict) else {}
-    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) + (acts.get("monthly_answer") or []):
+    for a in (acts.get("actions") or []) + (acts.get("swap_options") or []) + (acts.get("monthly_answer") or []) + [
+            x for xs in (acts.get("sell_answers") or {}).values() for x in xs or []]:
         t = (a.get("buy") or {}).get("ticker") or a.get("ticker")
         if a.get("type") not in ("BUY", "SWAP") or not t:
             continue
         q = quotes.get(t)
+        e, i = a.get("expected_usd"), a.get("index_usd")
+        if e is None or i is None or not (e > 0 and e > i):
+            v.append("the action list buys %s, but its estimated gain is not above the S&P 500's" % t)
         if not PR.is_stock(t):
             v.append("the action list buys %s, which is a fund" % t)
         elif not isinstance(q, dict) or q.get("ccy") != "USD":
@@ -206,12 +210,24 @@ def check(root=None):
     return sorted(set(v))
 
 
+# The ticket rules the saved "last good" answer was made under. Change this whenever a rule that decides what may be a ticket
+# changes, so that a failed run can never bring back tickets the newest rules forbid (1 Dec 2026).
+RULES = "2026-12-01: stocks only, confirmed US dollars, above the S&P 500"
+
+
 def fail(v):
     # keep the last good answer, marked STALE; rebuild the brief with it; alert the phone
     acts = rj("state/actions.json", {}) or {}
     good = rj("state/actions_last_good.json", None)
-    fin = dict((good or {}).get("final") or acts.get("final") or {})
-    fin.update(stale=True, stale_note="The newest run contradicted itself (%d problem%s), so this is the last good answer." % (len(v), "" if len(v) == 1 else "s"))
+    good = good if isinstance(good, dict) and good.get("rules") == RULES and isinstance(good.get("final"), dict) else None
+    if good:
+        fin = dict(good["final"])
+    else:
+        # no answer made under today's rules: no ticket at all, and never the one that just failed its checks
+        why = "The newest run failed its checks, and there is no earlier answer made under today's rules, so no ticket is shown."
+        fin = {"headline": "DO NOTHING TODAY", "reason": why, "lines": [], "dropped": [], "standing": [], "text": "DO NOTHING TODAY" + chr(10) + why, "action_keys": [],
+               "action_tickers": []}
+    fin.update(stale=True, stale_note=why if not good else "The newest run contradicted itself (%d problem%s), so this is the last good answer." % (len(v), "" if len(v) == 1 else "s"))
     acts["final"] = fin
     acts["contradictions"] = v
     with open(os.path.join(ROOT, "state", "actions.json"), "w", encoding="utf-8") as f:
@@ -220,7 +236,7 @@ def fail(v):
     d = os.path.join(ROOT, "outbox", "queue")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "%s-contradiction.json" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")), "w", encoding="utf-8") as f:
-        json.dump({"title": "Market Council: contradiction found", "message": "The newest run contradicted itself, so the app shows the last good answer, marked STALE. Open TODAY.",
+        json.dump({"title": "Market Council: contradiction found", "message": "The newest run contradicted itself, so the app shows the last good answer or no ticket, marked STALE. Open TODAY.",
                    "click": "https://benipkun.github.io/market-council/#today", "tags": ["warning"]}, f, indent=1)
     try:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -244,7 +260,7 @@ def main():
         return 1
     acts = rj("state/actions.json", {}) or {}
     with open(os.path.join(ROOT, "state", "actions_last_good.json"), "w", encoding="utf-8") as f:
-        json.dump({"as_of": acts.get("as_of"), "final": acts.get("final")}, f, indent=1)
+        json.dump({"as_of": acts.get("as_of"), "rules": RULES, "final": acts.get("final")}, f, indent=1)
         f.write("\n")
     print("consistency: ok, one answer everywhere: " + str((acts.get("final") or {}).get("headline")))
     return 0
