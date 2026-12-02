@@ -417,7 +417,8 @@ remembered only in this browser.
 <div class="card" id="tax"></div>
 <div class="row gap"><button class="btn sm" id="tax-csv">Download CSV</button></div>
 <p class="note">Hungarian tax is worked out in forints at the MNB rate. This report uses the MNB rate stored when each
-trade was logged; positions bought before logging started have no forint cost, so their gains show as unknown.
+trade was logged; positions bought before logging started have no buy-day rate, so their forint gains show as unknown and are left out of the forint total.
+A dollar loss can still be a forint gain (and the other way round) when the forint moved between the buy and the sale.
 A starting point for your tax return. Also worth asking your broker: whether your account can be a
 <b>TBSZ</b> (long-term investment account), which makes gains tax-free after five years.</p>
 <div class="row" style="margin-top:14px"><button class="link" id="pf-hide">Hide portfolio on this device</button></div>
@@ -971,11 +972,11 @@ var body=rows.map(function(e){
 var proceeds=(num(e.usd)||0)-(num(e.fee)||0);
 tu+=num(e.realized)||0; if(num(e.realized_huf)!=null)th+=num(e.realized_huf); else unknown++;
 return '<tr><td>'+esc(day(e.at))+'</td><td>'+esc(e.ticker)+'</td><td class="r">'+usd(proceeds)+'</td><td class="r">'+usd(e.realized,true)+
-'</td><td class="r">'+(num(e.fx_usd_huf)?num(e.fx_usd_huf).toFixed(2):DASH)+'</td><td class="r">'+(num(e.realized_huf)!=null?huf(e.realized_huf,true):"unknown")+'</td></tr>';
+'</td><td class="r">'+(num(e.fx_usd_huf)?num(e.fx_usd_huf).toFixed(2):DASH)+'</td><td class="r">'+(num(e.realized_huf)!=null?huf(e.realized_huf,true):"unknown: no buy-day rate")+'</td></tr>';
 }).join("");
-$("tax").innerHTML='<div class="tblw"><table class="tbl"><thead><tr><th>Date</th><th>Ticker</th><th class="r">Proceeds</th><th class="r">Gain $</th><th class="r">MNB rate</th><th class="r">Gain Ft</th></tr></thead><tbody>'+
+$("tax").innerHTML='<div class="tblw"><table class="tbl"><thead><tr><th>Date</th><th>Ticker</th><th class="r">Proceeds</th><th class="r">Gain $</th><th class="r">MNB rate, sale day</th><th class="r">Gain Ft</th></tr></thead><tbody>'+
 body+'</tbody></table></div><div class="kv"><span>Total '+esc(cur)+'</span><span class="mono">'+usd(tu,true)+' '+MID+' '+huf(th,true)+
-(unknown?' ('+unknown+' unknown)':"")+'</span></div>';
+(unknown?' ('+unknown+' without a buy-day rate, not counted)':"")+'</span></div>';
 }
 function csvCell(v){var s=String(v==null?"":v);return /[",]/.test(s)||s.indexOf(NL)>=0?'"'+s.replace(/"/g,'""')+'"':s;}
 function downloadCsv(){

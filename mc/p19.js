@@ -14,7 +14,7 @@ return '<tr><td style="white-space:normal">'+esc(s.name)+'</td><td>'+(b.cases?Nu
 var conv=(sp.conviction||[]).map(function(c){return '<div class="src" style="white-space:normal">Conviction bet: '+esc(c.ticker)+" $"+Number(c.value||0).toFixed(0)+" ("+Math.round(100*(c.share||0))+"% of the portfolio)"+(c.target?", your target $"+Number(c.target).toFixed(2):"")+(c.review?" by "+esc(c.review):"")+'.</div>';}).join("");
 return M.blk("SIGNALS ON PAPER",'<span class="stg paper">TRACK RECORD</span>',
 '<div class="src" style="white-space:normal">'+esc(p.rule||"")+'</div>'+
-'<div class="q gap"><b style="color:var(--tx)">Core and side portion.</b> '+esc(sp.text||"")+" Core (S&P 500 fund) $"+Number(sp.core_usd||0).toFixed(0)+'.</div>'+conv+
+conv+
 '<div style="overflow-x:auto"><table class="tb" style="margin-top:8px;font-size:12px"><tr><th>SIGNAL</th><th>PAST CASES '+String.fromCharCode(183)+' ROSE</th><th>PAPER AT 3 MONTHS</th><th>VS S&amp;P AFTER FEES</th><th></th></tr>'+rows+'</table></div>',
 "Past cases: our back-test since 2000 on 300 shares (six months on; rules per trade). Paper: every idea since 7 Oct 2026, after fees. Early reads are under three months and prove nothing yet.");}
 function costBlk(){var c=M.X.costs;if(!c||!c.routines)return "";
