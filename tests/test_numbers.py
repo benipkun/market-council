@@ -1581,6 +1581,39 @@ class BoardCycle13Fixes(unittest.TestCase):
         return datetime.datetime.fromisoformat(s.replace("Z", "")).replace(tzinfo=datetime.timezone.utc)
 
 
+class BoardCycle14Fixes(unittest.TestCase):
+    # board cycle 14: STRATEGY judged the portfolio against funds and bonds and named EU listings, TODAY kept a
+    # 'Core (S&P 500 fund)' line, said an unused deposit was used by an empty list, and the tax report said
+    # 'unknown' without the reason (stocks only, in US dollars: Ben, 1 Dec 2026)
+
+    @staticmethod
+    def read(name):
+        with open(os.path.join(HERE, "..", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_strategy_never_judges_the_portfolio_against_funds(self):
+        js = self.read("mc/p4.js")
+        self.assertNotIn("Against what you hold", js)
+        self.assertNotIn("holdings_gap", js)
+        self.assertNotIn("EU: ", js)
+        self.assertNotIn("in the EU buy the listed equivalent", js)
+        self.assertIn("A back-test record, not a suggestion.", js)
+
+    def test_no_core_fund_line_on_today(self):
+        self.assertNotIn("Core (S&P 500 fund)", self.read("mc/p19.js"))
+
+    def test_deposit_line_follows_the_list(self):
+        js = self.read("mc/p11.js")
+        self.assertIn("Today's list buys nothing with it, so it stays as cash.", js)
+        self.assertIn("((a.final||{}).lines||[]).length?\"Today's list already uses it.\"", js)
+
+    def test_tax_unknown_says_why(self):
+        html = self.read("index.html")
+        self.assertIn("unknown: no buy-day rate", html)
+        self.assertIn("MNB rate, sale day", html)
+        self.assertIn("without a buy-day rate, not counted", html)
+
+
 class BoardCycle10(unittest.TestCase):
     """Board cycle 10: the conviction holding (Ben, 15 Nov 2026) is never in a sell list, a sell order or a sell card,
     and its weight is not repeated on TODAY."""
