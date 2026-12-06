@@ -192,7 +192,8 @@ def judge_data(item, as_of, now):
         out["stale"], out["note"] = True, item["blind"]
         return out
     if not t:
-        out["note"] = "no date found in the file"
+        # a blind check outside its hours is not stale, but its reason still shows (6 Dec 2026: TODAY said "no saved time")
+        out["note"] = item.get("blind") or "no date found in the file"
         return out
     age = weekday_hours(t, now)
     out["age_h"] = round(age, 1)

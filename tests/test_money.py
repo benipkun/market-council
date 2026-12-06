@@ -1832,6 +1832,18 @@ class AnOutageIsNeverHidden(unittest.TestCase):
             self.assertEqual(self.dates(own, blind)["pipeline"], own, blind)
             self.assertEqual(self.stale(own, blind, "2026-11-23T15:30:00"), ["market", "pipeline"], blind)
 
+    def test_a_blind_check_says_why_even_outside_its_hours(self):
+        # 5 and 6 Dec 2026 (a weekend): every check read 0 of 10 prices and TODAY said only "Market change check: no saved time"
+        import health as H
+        own = "2026-12-04T16:17:00Z"
+        d = self.dates(own, self.ch("2026-12-06T03:59:02Z", 0))
+        item = next(x for x in H.DATA if x["id"] == "market")
+        got = H.judge_data(item, d["market"], datetime.datetime(2026, 12, 6, 4, 0, tzinfo=datetime.timezone.utc))
+        self.assertFalse(got["stale"])
+        self.assertIn("could not read enough prices", got["note"])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mc", "p28.js"), encoding="utf-8") as f:
+            self.assertNotIn(':{s:"UNKNOWN",why:d.name+": no saved time"}', f.read())
+
     def test_a_real_nothing_changed_still_saves_credits_without_an_alert(self):
         own, at = "2026-12-02T06:20:00Z", "2026-12-02T15:00:00Z"
         for ok in (self.ch(at), self.ch(at, 5), {"as_of": at, "changed": False, "checked": ["A"]}):       # the last one is an older file without "wanted"
