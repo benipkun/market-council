@@ -886,7 +886,7 @@ def main():
     combo = bc.get("combo") or {}
     span = (datetime.date.fromisoformat(cal[-1]) - datetime.date.fromisoformat(cal[0])).days / 365.25
     out.update({
-        "cost": {"round_trip": COST, "note": "Every result is after half a percent for buying and selling (0.25% each way at your broker). Under about $450 the one-euro minimum makes the cost larger than that."},
+        "cost": {"round_trip": COST, "note": "Every result is after half a percent for buying and selling (0.25% each way), kept on purpose as a stress test: your Revolut plan charges far less (your figures, 24 Nov 2026: the first 10 trades of a month free, then 2 cents a trade)."},
         "coverage": {"shares": len(shares), "screened": len(names), "from": cal[0], "to": cal[-1], "years": r4(span, 1), "first_year_listed": listed,
                      "universe": "The %d largest US-listed companies the wide screen looks at today (about 240 American, 60 European), plus your watchlist." % len(names),
                      "survivorship": "Results are flattered: the list is today's largest companies, so every share in it survived and grew. Companies that failed or were delisted are missing, because the free price source no longer carries them. This flatters every group, and it flatters shares bought after a fall most of all, since the ones that never recovered are not in the list. Read the gap between pass and fail with that in mind."},

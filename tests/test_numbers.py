@@ -4,6 +4,7 @@
 import datetime
 import math
 import os
+import re
 import sys
 import unittest
 
@@ -1612,6 +1613,19 @@ class BoardCycle14Fixes(unittest.TestCase):
         self.assertIn("unknown: no buy-day rate", html)
         self.assertIn("MNB rate, sale day", html)
         self.assertIn("without a buy-day rate, not counted", html)
+
+
+class ChecksCostNoteMatchesTheFeeSchedule(unittest.TestCase):
+    # 6 Dec 2026: CHECKS said "0.25% each way at your broker" and "the one-euro minimum" while TODAY gave Ben's plan
+    # (the first 10 trades a month free, then 2 cents) and he holds no euros
+    def test_the_note_names_the_stress_test_and_the_real_plan(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ops", "engine", "history.py"), encoding="utf-8") as f:
+            src = f.read()
+        note = re.search(r'"cost": \{"round_trip": COST, "note": "([^"]+)"', src).group(1)
+        self.assertNotIn("euro", note)
+        self.assertNotIn("at your broker", note)
+        self.assertIn("stress test", note)
+        self.assertIn("first 10 trades", note)
 
 
 class BoardCycle10(unittest.TestCase):

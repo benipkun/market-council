@@ -19,7 +19,7 @@ var off=(d.hours&&(w<1||w>5||hr<d.hours[0]||hr>=d.hours[1]))||(d.market&&marketO
 if(!(lim>0)||!(ev>0))return {s:"UNKNOWN",why:d.name+": its limit is missing"};
 if(t!=null&&t>now+5*MIN)return {s:"UNKNOWN",why:d.name+": its saved time is in the future"};
 /* no time: the health check's own verdict counts; a ticket still needs one */
-if(t==null)return d.stale||!off?{s:d.stale?"LATE":"UNKNOWN",why:d.name+": "+(d.note||"no saved time")}:{s:"UNKNOWN",why:d.name+": no saved time"};
+if(t==null)return {s:d.stale?"LATE":"UNKNOWN",why:d.name+": "+(d.note||"no saved time")};
 /* outside US market hours the last close is right; a normal night is 18 hours, or 21 after a half day */
 if(d.market&&off){lim=22;off=false;}
 if(off)return {s:"OK"};
