@@ -109,7 +109,12 @@ def judge_job(job, runs, now):
             start = min(start, cf)
         if due and (not ok_at or ok_at < start):
             out["late"] = True
-            out["note"] = "did not run when due (%s); last good run %s" % (nice(due), nice(ok_at))
+            # board cycle 16: a job that ran at its slots and failed each time was reported as 'did not run'
+            tried = [r for r in done if ts(r.get("created_at")) and ts(r["created_at"]) >= start]
+            if tried:
+                out["note"] = "ran when due (%s) but failed %d time%s since; last good run %s" % (nice(due), len(tried), "" if len(tried) == 1 else "s", nice(ok_at))
+            else:
+                out["note"] = "did not run when due (%s); last good run %s" % (nice(due), nice(ok_at))
     else:
         out["schedule"] = "every few minutes; counted as late after %d hours without a good run" % job["every_h"]
         if not ok_at or (now - ok_at).total_seconds() > job["every_h"] * 3600:

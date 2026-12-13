@@ -53,28 +53,8 @@ const TABS = ["today", "bighit", "memos", "learn", "brief", "portfolio", "map", 
       report.push({ tab, ok: false, ms: Date.now() - t0, why: String(e.message || e).slice(0, 160) });
     }
   }
-  // the four ways into the target split (Ben, 16 Nov 2026): before and after each tap, and whether the setting is then on screen
-  const ways = [];
-  const inView = () => page.evaluate(() => { const b = document.getElementById("p23-port"); if (!b) return false; const r = b.getBoundingClientRect(); return r.top < 844 && r.bottom > 0 && !b.closest("section.view").hidden; });
-  const steps = [
-    ["way1_portfolio_button", "map", async () => page.click(".p24top [data-p24=split]")],
-    ["way2_today_bar", "today", async () => { const el = await page.$("#v-today [data-p24=split]"); await el.scrollIntoViewIfNeeded(); await page.waitForTimeout(500); await page.screenshot({ path: path.join(out, "way2_today_bar_before.png") }); await el.click(); }],
-    ["way3_system_settings", "settings", async () => page.click("#v-settings [data-p24=split]")],
-    ["way4_ask_council", "today", async () => { await page.fill("#cmd-in", "change my split"); await page.screenshot({ path: path.join(out, "way4_ask_council_before.png") }); await page.press("#cmd-in", "Enter"); }]];
-  for (const [name, tab, act] of steps) {
-    try {
-      await page.goto(URL + "#" + tab, { waitUntil: "load", timeout: 60000 });
-      await page.waitForTimeout(7000);
-      if (name !== "way2_today_bar" && name !== "way4_ask_council") await page.screenshot({ path: path.join(out, name + "_before.png") });
-      await act();
-      await page.waitForTimeout(2500);
-      await page.screenshot({ path: path.join(out, name + "_after.png") });
-      ways.push({ name, ok: await inView(), hash: await page.evaluate(() => location.hash) });
-    } catch (e) {
-      ways.push({ name, ok: false, why: String(e.message || e).slice(0, 160) });
-    }
-  }
-  report.push({ tab: "ways_into_split", ways });
+  // the four ways into the target split were taken out in board cycle 16: the split itself left the app with the stocks-only
+  // decision (1 Dec 2026), so each of the four timed out or failed on every tour since
   // the news desk proof (21 Nov 2026): TODAY's news block alone, and one company file opened
   try {
     await page.goto(URL + "#today", { waitUntil: "load", timeout: 60000 });
