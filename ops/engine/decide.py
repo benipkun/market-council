@@ -1568,7 +1568,7 @@ def main():
     # the live track record: every idea is written down once, on the day it is raised, offered or not
     try:
         import track
-        track_note = dict(zip(("added", "intact"), track.log_cards(cards, E.read_cache, now)[1:]))
+        track_note = dict(zip(("added", "intact"), track.log_cards(cards, E.read_cache, now, conviction=set(keeps))[1:]))
     except Exception as e:
         track_note = {"added": 0, "intact": None, "error": type(e).__name__}
     notified, push_note = list(prev.get("notified") or []), prev.get("push_note")

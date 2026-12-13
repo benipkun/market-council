@@ -58,8 +58,11 @@ def write(rel, obj):
         f.write(NL)
 
 
-def log_cards(cards, read_cache, today, entries=None):
+def log_cards(cards, read_cache, today, entries=None, conviction=()):
     # called by the decision desk on every run. Returns (entries, number added, log intact).
+    # conviction: Ben's conviction holdings (decided 15 Nov 2026). Their result is reported on its own and never counted in
+    # the system's record, so an idea card on one is not logged here (board cycle 16: otherwise the contradiction check fails
+    # every engine run after it).
     save = entries is None
     if entries is None:
         entries = (read(LOG, {"entries": []}) or {}).get("entries") or []
@@ -68,7 +71,7 @@ def log_cards(cards, read_cache, today, entries=None):
     have, added = set(e["id"] for e in entries), 0
     for c in sorted(cards, key=lambda c: (str(c.get("created") or ""), str(c.get("id")))):
         t = c.get("ticker")
-        if c.get("kind") != "idea" or not t or t == "portfolio" or c.get("id") in have:
+        if c.get("kind") != "idea" or not t or t == "portfolio" or c.get("id") in have or t in conviction:
             continue
         day = str(c.get("created") or today)[:10]
         past = [(d, v) for d, v in read_cache(t) if d <= day]

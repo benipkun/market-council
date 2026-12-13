@@ -207,6 +207,17 @@ class Health(unittest.TestCase):
         runs = [{"status": "completed", "conclusion": "success", "created_at": "2026-10-12T07:55:00Z"}]      # started late, inside the grace period
         self.assertFalse(H.judge_job(job, runs, self.at("2026-10-12T12:00:00"))["late"])
 
+    def test_a_run_that_failed_is_not_called_skipped(self):
+        # board cycle 16: a job that ran at its slots and failed was reported as 'did not run when due'
+        job = H.JOBS[0]
+        runs = [{"status": "completed", "conclusion": "failure", "created_at": "2026-10-12T06:43:00Z"},
+                {"status": "completed", "conclusion": "success", "created_at": "2026-10-09T06:41:00Z"}]
+        out = H.judge_job(job, runs, self.at("2026-10-12T12:00:00"))
+        self.assertTrue(out["late"])
+        self.assertTrue(out["note"].startswith("ran when due (Mon 12 Oct 06:40 UTC) but failed 1 time since"), out["note"])
+        out = H.judge_job(job, runs[1:], self.at("2026-10-12T12:00:00"))
+        self.assertTrue(out["note"].startswith("did not run when due"), out["note"])
+
     def test_stale_data_and_one_message(self):
         now = self.at("2026-10-13T12:00:00")
         good = dict((j["id"], [{"status": "completed", "conclusion": "success", "created_at": "2026-10-13T11:30:00Z"}]) for j in H.JOBS)
@@ -366,6 +377,18 @@ class TrackRecord(unittest.TestCase):
         self.assertEqual(added, 0)                                             # never a second time
         entries[0]["price"] = 40.0                                             # an edit afterwards is detected
         self.assertFalse(T.chain_ok(entries))
+
+    def test_an_idea_on_a_conviction_holding_is_not_logged(self):
+        # board cycle 16: an idea on a conviction holding must stay out of the log, or the contradiction check fails every run
+        cards = [{"id": "I1", "kind": "idea", "ticker": "KEEP", "created": "2026-10-09T10:00:00Z", "key": "RULE:dip:KEEP:2026-10-09", "greyed": True},
+                 {"id": "I2", "kind": "idea", "ticker": "AAA", "created": "2026-10-09T10:00:00Z", "key": "SCORE:AAA", "greyed": True}]
+
+        def cache(t):
+            return [("2026-10-09", 50.0)]
+        entries, added, ok = T.log_cards(cards, cache, "2026-10-09T22:00:00Z", [], conviction={"KEEP"})
+        self.assertEqual((added, ok, [e["t"] for e in entries]), (1, True, ["AAA"]))
+        entries, added, ok = T.log_cards(cards, cache, "2026-10-09T22:00:00Z", [])
+        self.assertEqual(added, 2)                                             # without a conviction holding nothing is left out
 
     def test_measured_against_the_index_and_the_list_after_fees(self):
         cal = ["d%02d" % k for k in range(30)]
@@ -1627,6 +1650,18 @@ class ChecksCostNoteMatchesTheFeeSchedule(unittest.TestCase):
         self.assertIn("stress test", note)
         self.assertIn("first 10 trades", note)
 
+class BoardCycle16Fixes(unittest.TestCase):
+    # board cycle 16: the screenshot tour still tried four ways into the target split, which left the app on 1 Dec
+
+    def test_the_tour_does_not_look_for_a_module_that_is_not_loaded(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        loaded = json.load(open(os.path.join(root, "mc", "modules.json"), encoding="utf-8"))
+        tour = open(os.path.join(root, "ops", "board_shots.js"), encoding="utf-8").read()
+        if "p23.js" not in loaded:
+            self.assertNotIn("data-p24=split", tour)
+            self.assertNotIn("p23-port", tour)
+
+
 
 class BoardCycle10(unittest.TestCase):
     """Board cycle 10: the conviction holding (Ben, 15 Nov 2026) is never in a sell list, a sell order or a sell card,
@@ -1700,6 +1735,6 @@ class BoardCycle10(unittest.TestCase):
             src = f.read()
         self.assertGreater(src.index("unittest.main("), src.rindex("\nclass "))
 
-
 if __name__ == "__main__":
     unittest.main(verbosity=1)
+
